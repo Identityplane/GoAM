@@ -2,6 +2,7 @@ import { LoginStep } from './LoginStep';
 import { RegisterStep } from './RegisterStep';
 import { PasswordStep } from './PasswordStep';
 import { OTPStep } from './OTPStep';
+import { TotpStep } from './TotpStep';
 import { TermsStep } from './TermsStep';
 import { SuccessStep } from './SuccessStep';
 import { ErrorStep } from './ErrorStep';
@@ -29,6 +30,8 @@ export const StepRegistry: Record<AuthStep, React.ComponentType<AuthStepProps>> 
   'register': RegisterStep,
   'password': PasswordStep,
   'otp': OTPStep,
+  'createTOTP': TotpStep,
+  'verifyTOTP': TotpStep,
   'terms': TermsStep,
   'success': SuccessStep,
   'error': ErrorStep,
