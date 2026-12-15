@@ -112,7 +112,7 @@ func ProcessPasskeyLogin(state *model.AuthenticationSession, node *model.GraphNo
 
 	userCredentials := &WebAuthnUserCredentials{
 		Username:    passkeyValue.DisplayName,
-		ID:          []byte(passkeyValue.CredentialID),
+		ID:          []byte(user.ID),
 		Credentials: []webauthn.Credential{*passkeyValue.WebAuthnCredential},
 	}
 
@@ -130,12 +130,11 @@ func ProcessPasskeyLogin(state *model.AuthenticationSession, node *model.GraphNo
 	// if the user id from the session is empty we overwrite it with the user id from the user object
 	// This is needed for passkey discovery as we don't know the user id in that case during session creation
 	if len(session.UserID) == 0 {
-		session.UserID = parsedCredential.Response.UserHandle
-		userCredentials.ID = parsedCredential.Response.UserHandle
+		session.UserID = userCredentials.ID
 	}
 
 	// Validate the passkey login
-	_, err = webAuth.ValidateLogin(userCredentials, session, parsedCredential)
+	credential, err := webAuth.ValidateLogin(userCredentials, session, parsedCredential)
 	if err != nil {
 		return "failure", fmt.Errorf("passkey login failed: %w", err)
 	}
@@ -143,6 +142,7 @@ func ProcessPasskeyLogin(state *model.AuthenticationSession, node *model.GraphNo
 	// Update the last used at
 	now := time.Now()
 	passkeyValue.LastUsedAt = &now
+	passkeyValue.WebAuthnCredential = credential
 	passkeyAttribute.Value = passkeyValue
 	err = services.UserRepo.UpdateUserAttribute(context.Background(), passkeyAttribute)
 	if err != nil {
