@@ -53,7 +53,7 @@ nodes:
     use: createUser
     next:
       success: successResult
-      existing: successResult
+      existing: failureResult
 
   successResult:
     name: successResult
