@@ -112,7 +112,10 @@ func processPasskeyOnboarding(state *model.AuthenticationSession, node *model.Gr
 	}
 
 	// Check for existing user
-	existing, _ := userRepo.GetByAttributeIndex(ctx, model.AttributeTypeEmail, email)
+	existing, err := userRepo.GetByAttributeIndex(ctx, model.AttributeTypeEmail, email)
+	if err != nil {
+		return "failure", fmt.Errorf("look up email: %w", err)
+	}
 	if existing != nil {
 		return "existing", nil
 	}
@@ -161,7 +164,7 @@ func processPasskeyOnboarding(state *model.AuthenticationSession, node *model.Gr
 	// Create the passkey attribute
 	passkeyAttribute := &model.UserAttribute{
 		Type:  model.AttributeTypePasskey,
-		Index: lib.StringPtr(newUserId),
+		Index: lib.StringPtr(credIdToString(cred.ID)),
 		Value: model.PasskeyAttributeValue{
 			CredentialID:       credIdToString(cred.ID),
 			DisplayName:        email,
@@ -173,7 +176,7 @@ func processPasskeyOnboarding(state *model.AuthenticationSession, node *model.Gr
 	// Create the email attribute
 	emailAttribute := &model.UserAttribute{
 		Type:  model.AttributeTypeEmail,
-		Index: lib.StringPtr(newUserId),
+		Index: lib.StringPtr(email),
 		Value: model.EmailAttributeValue{
 			Email:    email,
 			Verified: false,
