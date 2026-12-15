@@ -64,7 +64,7 @@ nodes:
 
   failureResult:
     name: failureResult
-    use: successResult # Use success for failure here so we can see the error in the UI
+    use: failureResult
     custom_config:
       message: OIDC login failed!
     next: {}
