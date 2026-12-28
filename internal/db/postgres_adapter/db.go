@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Identityplane/GoAM/internal/logger"
 
@@ -88,7 +87,9 @@ func setupTestDB(t *testing.T) (*pgxpool.Pool, error) {
 			"POSTGRES_PASSWORD": "secret123",
 			"POSTGRES_DB":       "goiamdb",
 		},
-		WaitingFor: wait.ForLog("database system is ready to accept connections"),
+		// The initial bootstrap server only accepts Unix socket connections.
+		// Wait for the final server before running migrations over TCP.
+		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 	}
 
 	postgresContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
@@ -96,6 +97,7 @@ func setupTestDB(t *testing.T) (*pgxpool.Pool, error) {
 		Started:          true,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = postgresContainer.Terminate(ctx) })
 
 	// Get the container's host and port
 	host, err := postgresContainer.Host(ctx)
@@ -105,9 +107,6 @@ func setupTestDB(t *testing.T) (*pgxpool.Pool, error) {
 
 	// Create the connection string
 	dsn := fmt.Sprintf("postgres://goiam:secret123@%s:%s/goiamdb?sslmode=disable", host, port.Port())
-
-	// Wait here for 1 sec to ensure the database is ready
-	time.Sleep(1 * time.Second)
 
 	// Connect to the database
 	pool, err := pgxpool.New(ctx, dsn)

@@ -9,3 +9,9 @@ node_modules/
 **/.next/
 auth-js/dist/ 
 .env*.local
+.env*
+goam.yaml
+go*.db*
+certificates/
+auth-ui/
+cmd/__debug_*
