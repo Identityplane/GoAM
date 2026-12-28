@@ -12,10 +12,23 @@ spec:
       {{- include "goam.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/goam/config-secret.yaml") . | sha256sum }}
       labels:
         {{- include "goam.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: api
     spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
+          env:
+            - name: PGUSER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            - name: PGDATABASE
+              value: {{ .Values.postgresql.auth.database | quote }}
+          command: ["sh", "-c"]
+          args:
+            - until pg_isready -h {{ include "goam.fullname" . }}-postgres -p {{ .Values.postgresql.service.port }}; do sleep 2; done
       containers:
         - name: goiam
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -24,14 +37,18 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
           volumeMounts:
             - name: config-volume
               mountPath: /app/goam.yaml
               subPath: goam.yaml
-          # We can also use env vars to override
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
         - name: config-volume
-          configMap:
-            name: {{ include "goam.fullname" . }}-config
+          secret:
+            secretName: {{ include "goam.fullname" . }}-config

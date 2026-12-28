@@ -4,6 +4,11 @@
 
 replicaCount: 1
 
+# Demo defaults. Override both for a protected installation.
+admin:
+  unsafeDisableAuth: true
+  initialPassword: "change-me"
+
 image:
   repository: goiam
   pullPolicy: IfNotPresent
