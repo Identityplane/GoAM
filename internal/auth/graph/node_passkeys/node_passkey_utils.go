@@ -47,7 +47,13 @@ func GeneratePasskeysChallenge(state *model.AuthenticationSession, node *model.G
 		DisplayName: accountName,
 		ID:          []byte(userId),
 	}
-	options, session, err := webAuth.BeginRegistration(userCredentials)
+	var options any
+	var session *webauthn.SessionData
+	if userId == "" {
+		options, session, err = webAuth.BeginDiscoverableLogin()
+	} else {
+		options, session, err = webAuth.BeginRegistration(userCredentials)
+	}
 
 	if err != nil {
 		return "", fmt.Errorf("failed to start passkeys registartion %w", err)
