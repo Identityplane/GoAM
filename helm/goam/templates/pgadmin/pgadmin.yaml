@@ -90,6 +90,11 @@ spec:
             - name: http
               containerPort: 80
               protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /misc/ping
+              port: http
+            periodSeconds: 5
           env:
             - name: PGADMIN_DEFAULT_EMAIL
               valueFrom:
