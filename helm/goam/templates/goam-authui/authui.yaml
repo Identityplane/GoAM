@@ -25,6 +25,10 @@ spec:
             - name: http
               containerPort: 3000
               protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
           env:
             - name: NODE_ENV
               value: "production"

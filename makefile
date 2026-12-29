@@ -1,7 +1,7 @@
 .PHONY: all vet sec staticcheck test build swagger
 
-IMAGE_NAME=goiam
-IMAGE_AUTHUI=goiam-authui
+IMAGE_NAME=goam
+IMAGE_AUTHUI=goam-authui
 TAG=latest
 PORT=8080
 
@@ -11,7 +11,7 @@ vet:            ; go vet ./...
 sec:            ; gosec -exclude-dir=test ./...
 #staticcheck:    ; staticcheck -config=.staticcheck.conf ./...
 test:           ; go test -short -timeout 30000ms ./...
-test-all:           ; go test -timeout 30000ms ./...
+test-all:           ; go test -timeout 40s ./...
 build:          ; go build -o bin/goiam ./cmd
 
 docker:
@@ -27,6 +27,7 @@ docker-all: docker docker-authui
 docker-run:
 	docker run --rm -p $(PORT):$(PORT) \
 		--name $(IMAGE_NAME)-dev \
+		-e GOAM_RUN_DB_MIGRATIONS=true \
 		$(IMAGE_NAME):$(TAG)
 
 helm-deploy:
