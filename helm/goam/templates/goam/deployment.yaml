@@ -30,7 +30,7 @@ spec:
           args:
             - until pg_isready -h {{ include "goam.fullname" . }}-postgres -p {{ .Values.postgresql.service.port }}; do sleep 2; done
       containers:
-        - name: goiam
+        - name: goam
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:

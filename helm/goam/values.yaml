@@ -10,7 +10,7 @@ admin:
   initialPassword: "change-me"
 
 image:
-  repository: goiam
+  repository: goam
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
   tag: "latest"
@@ -18,7 +18,7 @@ image:
 authui:
   enabled: true
   image:
-    repository: goiam-authui
+    repository: goam-authui
     pullPolicy: IfNotPresent
     tag: "latest"
   service:
