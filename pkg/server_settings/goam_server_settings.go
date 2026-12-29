@@ -5,13 +5,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Identityplane/GoAM/internal/logger"
 	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
-
-var log = logger.GetGoamLogger()
 
 // GoamServerSettings holds the configuration for the GoAM server
 type GoamServerSettings struct {
@@ -310,9 +307,6 @@ func InitWithViper() (*GoamServerSettings, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
-
-	// For debugging log all environement variables dirrectly from the os
-	log.Trace().Interface("settings", settings).Msg("settings")
 
 	return settings, nil
 }

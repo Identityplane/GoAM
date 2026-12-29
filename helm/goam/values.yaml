@@ -4,8 +4,13 @@
 
 replicaCount: 1
 
+# Demo defaults. Override both for a protected installation.
+admin:
+  unsafeDisableAuth: true
+  initialPassword: "change-me"
+
 image:
-  repository: goiam
+  repository: goam
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
   tag: "latest"
@@ -13,7 +18,7 @@ image:
 authui:
   enabled: true
   image:
-    repository: goiam-authui
+    repository: goam-authui
     pullPolicy: IfNotPresent
     tag: "latest"
   service:
