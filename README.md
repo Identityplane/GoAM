@@ -72,103 +72,83 @@ This flow includes:
 
 ## Getting Started
 
-### Prerequisites
+Install Go 1.24.2 or later (see [go.mod](go.mod)). From a terminal, clone
+the repository and start the API with the supplied development configuration.
 
-- Go 1.20+
-- SQLite (for local development)
-- Podman/Docker (for containerized deployment)
-- Minikube (for Kubernetes deployment)
-
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/Identityplane/GoAM.git
-   cd goam
-   ```
-
-2. Install dependencies:
-   ```bash
-   go mod tidy
-   ```
-
-### Development
-
-The project includes a Makefile with various commands for development and deployment:
-
-#### Local Development
 ```bash
-
-make all      # Run all checks and build
-make test     # Run tests
-make build    # Build the binary
-
-# Containerized development with Podman
-make podman-build  # Build the container image
-make podman-run   # Run the container locally
+git clone https://github.com/Identityplane/GoAM.git
+cd GoAM
+go run ./cmd --config goam.yaml
 ```
 
-#### Kubernetes Deployment
+Check [server readiness](http://localhost:8081/readyz) in your browser.
+The development configuration disables admin authentication. Use it only
+on a trusted local machine. To build a standalone executable, run
+`make build` and start it with `./bin/goam --config goam.yaml`.
+
+### Run the login UI
+
+Open a second terminal in the repository root. The UI Docker build uses
+Node.js 20 and pnpm 10.33.4. Use the same versions for local development.
+
 ```bash
-# Start Minikube cluster
-make k8s-start
-
-# Set up environment for Minikube (run this manually)
-eval $(minikube docker-env)
-
-# Build and deploy to Kubernetes
-make docker-build  # Build image in K8S cluster
-make k8s-deploy   # Apply K8S resources
-
-# Access the service
-make k8s-open     # Open service in browser
-make k8s-logs     # View logs
-make k8s-shell    # Access container shell
-
-# Clean up
-make k8s-clean    # Remove all K8S resources
+cd auth-ui
+pnpm install --frozen-lockfile
+pnpm run dev
 ```
 
-### Manual Server Start
+The UI listens on port 4000. Open the [ACME customer login](http://localhost:8081/acme/customers/authui/login?debug)
+through the API so requests use the correct tenant and realm.
 
-Alternatively, you can run the server directly:
+### Build and deploy locally with OrbStack
+
+The Docker build targets switch the Docker context to `orbstack`.
+For a standalone API container, run `make docker` followed by `make docker-run`.
+The container uses port 8080 and does not include the local `goam.yaml`.
+
+To run both the API and login UI on OrbStack Kubernetes, install Helm and
+kubectl. Confirm that the current Kubernetes context is your local cluster
+before deploying.
+
 ```bash
-go run ./cmd/main.go
+kubectl config current-context
+make docker-all
+make helm-deploy
 ```
 
----
+These targets build `goam:latest` and `goam-authui:latest`, install or upgrade
+the [Helm chart](helm/goam), then restart both deployments and wait for them
+to roll out.
 
 ## Database Setup
 
-For local development, GoAM uses SQLite. To set up the database:
+The supplied `goam.yaml` uses SQLite and enables `run_db_migrations`.
+When started from the repository root, GoAM creates `goiam.db` there and
+applies pending migrations on startup. No manual SQL import is needed.
 
-1. Apply the initial migration:
-   ```bash
-   sqlite3 cmd/goiam.db < internal/db/sqlite/migrations/001_create_users.sql
-   ```
+For PostgreSQL, set `GOAM_DB` to a connection string starting with
+`postgres://`. It overrides the `db` setting. To enable startup migrations
+without the development configuration, set `GOAM_RUN_DB_MIGRATIONS=true`.
 
-2. Verify the database is set up correctly:
-   ```bash
-   sqlite3 cmd/goiam.db
-   ```
-
----
+Migration files live in the [SQLite](internal/db/sqlite_adapter/migrations)
+and [PostgreSQL](internal/db/postgres_adapter/migrations) adapter directories.
 
 ## Running Tests
 
-GoAM includes both unit and integration tests to ensure reliability.
+Run these commands from the repository root. The full suite uses Docker
+to start temporary PostgreSQL and Mailpit containers. If Testcontainers
+cannot find Docker on OrbStack, set these variables in your test shell
+before running `make test-all`.
 
-1. Run unit tests:
-   ```bash
-   go test ./test/unit
-   ```
+```bash
+export DOCKER_HOST="$(docker context inspect orbstack --format '{{.Endpoints.docker.Host}}')"
+export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
+```
 
-2. Run integration tests:
-   ```bash
-   go test ./test/integration
-   ```
-
----
+```bash
+make test      # Short Go test suite
+make test-all  # Full suite, including integration tests
+```
 
 ## Project Structure
 
