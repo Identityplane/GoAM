@@ -113,11 +113,13 @@ func handleJSONGetRequest(ctx *fasthttp.RequestCtx, realm *model.Realm, flow *mo
 	// Determine if we should resume or create new.
 	// poll=true may reuse the cookie even when Finished() is true: the secondary branch can
 	// complete first (successResult) while the primary graph pointer still waits on qrMobileToWeb.
-	shouldResume := ok && session != nil && session.FlowId == flow.Id && (!session.Finished() || isPoll)
+	sameFlow := ok && session != nil && session.FlowId == flow.Id
+	shouldResume := sameFlow && (!session.Finished() || isPoll)
 
 	if isInit {
-		// If init is requested, we force a new session
-		if ok && session != nil {
+		// The realm cookie may belong to another tab. Only replace a session
+		// for this flow so other forms can still submit their own session IDs.
+		if sameFlow {
 			service.GetServices().SessionsService.DeleteAuthenticationSession(ctx, realm.Tenant, realm.Realm, session.SessionIdHash)
 		}
 		shouldResume = false
@@ -270,7 +272,7 @@ func handleJSONPostRequest(ctx *fasthttp.RequestCtx, realm *model.Realm, flow *m
 	}
 
 	session, ok := getJSONSessionByIDs(ctx, realm.Tenant, realm.Realm, req.SessionID)
-	if !ok {
+	if !ok || session == nil || session.FlowId != flow.Id {
 		sendErrorResponse(ctx, nil, fasthttp.StatusBadRequest, "INVALID_IDS", "Invalid session ID", "")
 		return
 	}
