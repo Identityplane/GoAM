@@ -22,3 +22,4 @@ goiam.db-wal
 .env
 */.next
 */node_modules/
+/auth-ui/next-env.d.ts
