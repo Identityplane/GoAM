@@ -22,50 +22,73 @@ import (
 // @Summary OAuth2 Authorization Endpoint
 // @Description Handles the OAuth2 authorization request and redirects to the client's redirect URI
 // @Tags OAuth2
-// @Accept json
 // @Produce json
 // @Param tenant path string true "Tenant ID"
 // @Param realm path string true "Realm ID"
+// @Param client_id query string true "Client ID"
 // @Param redirect_uri query string true "Redirect URI"
 // @Param response_type query string true "Response Type"
 // @Param scope query string true "Scope"
-// @Param state query string true "State"
-// @Param code_challenge query string true "Code Challenge"
-// @Param code_challenge_method query string true "Code Challenge Method"
-// @Success 302 {string} string "Redirect to client's redirect URI"
+// @Param state query string false "State"
+// @Param code_challenge query string false "Code Challenge"
+// @Param code_challenge_method query string false "Code Challenge Method"
+// @Success 303 {string} string "Redirect to client's redirect URI"
 // @Failure 400 {string} string "Invalid request parameters"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /{tenant}/{realm}/oauth2/authorize [get]
 func HandleAuthorizeEndpoint(ctx *fasthttp.RequestCtx) {
+	handleAuthorize(ctx, ctx.QueryArgs())
+}
+
+// HandleAuthorizePostEndpoint accepts a form-encoded authorization request.
+// @Summary OAuth2 Authorization Endpoint (POST)
+// @Tags OAuth2
+// @Accept x-www-form-urlencoded
+// @Produce json
+// @Param tenant path string true "Tenant ID"
+// @Param realm path string true "Realm ID"
+// @Param client_id formData string true "Client ID"
+// @Param redirect_uri formData string true "Redirect URI"
+// @Param response_type formData string true "Response Type"
+// @Param scope formData string true "Scope"
+// @Param state formData string false "State"
+// @Param code_challenge formData string false "Code Challenge"
+// @Param code_challenge_method formData string false "Code Challenge Method"
+// @Success 303 {string} string "Redirect to client's redirect URI"
+// @Failure 400 {string} string "Invalid request parameters"
+// @Failure 500 {string} string "Internal Server Error"
+// @Router /{tenant}/{realm}/oauth2/authorize [post]
+func HandleAuthorizePostEndpoint(ctx *fasthttp.RequestCtx) {
+	handleAuthorize(ctx, ctx.PostArgs())
+}
+
+func handleAuthorize(ctx *fasthttp.RequestCtx, args *fasthttp.Args) {
 	tenant := ctx.UserValue("tenant").(string)
 	realm := ctx.UserValue("realm").(string)
-	flowId := string(ctx.QueryArgs().Peek("flow"))
+	flowId := string(args.Peek("flow"))
 
-	// Parse URL parameters
 	oauth2request := &model.AuthorizeRequest{
-		ClientID:            string(ctx.QueryArgs().Peek("client_id")),
-		RedirectURI:         string(ctx.QueryArgs().Peek("redirect_uri")),
-		ResponseType:        string(ctx.QueryArgs().Peek("response_type")),
-		Scope:               strings.Split(string(ctx.QueryArgs().Peek("scope")), " "),
-		State:               string(ctx.QueryArgs().Peek("state")),
-		CodeChallenge:       string(ctx.QueryArgs().Peek("code_challenge")),
-		CodeChallengeMethod: string(ctx.QueryArgs().Peek("code_challenge_method")),
-		Claims:              strings.Split(string(ctx.QueryArgs().Peek("claims")), " "),
-		Nonce:               string(ctx.QueryArgs().Peek("nonce")),
-		Prompt:              string(ctx.QueryArgs().Peek("prompt")),
-		AcrValues:           strings.Split(string(ctx.QueryArgs().Peek("acr_values")), " "),
-		Request:             string(ctx.QueryArgs().Peek("request")),
+		ClientID:            string(args.Peek("client_id")),
+		RedirectURI:         string(args.Peek("redirect_uri")),
+		ResponseType:        string(args.Peek("response_type")),
+		Scope:               strings.Split(string(args.Peek("scope")), " "),
+		State:               string(args.Peek("state")),
+		CodeChallenge:       string(args.Peek("code_challenge")),
+		CodeChallengeMethod: string(args.Peek("code_challenge_method")),
+		Claims:              strings.Split(string(args.Peek("claims")), " "),
+		Nonce:               string(args.Peek("nonce")),
+		Prompt:              string(args.Peek("prompt")),
+		AcrValues:           strings.Split(string(args.Peek("acr_values")), " "),
+		Request:             string(args.Peek("request")),
 	}
 
 	// If the max_age parameter is set we add it to the oauth2 request
-	if ctx.QueryArgs().Has("max_age") {
-		maxAge, err := ctx.QueryArgs().GetUint("max_age")
+	if args.Has("max_age") {
+		maxAge, err := args.GetUint("max_age")
 		if err == nil {
 			oauth2request.MaxAge = &maxAge
 		}
 	}
-
-	var redirectUri string = ""
 
 	// Load the client from the database
 	application, ok := service.GetServices().ApplicationService.GetApplication(tenant, realm, oauth2request.ClientID)
@@ -79,18 +102,13 @@ func HandleAuthorizeEndpoint(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Take the first redirect URI as the trusted redirect URI
-	redirectUri = application.RedirectUris[0]
-
-	// Check if the redirect URI is trusted
+	// A rejected callback must never result in a redirect, even to a default URI.
 	oauth2error := service.GetServices().OAuth2Service.ValidateRedirectUri(oauth2request, application)
 	if oauth2error != nil {
-		RenderOauth2Error(ctx, oauth2error.Error, oauth2error.ErrorDescription, oauth2request, redirectUri, application)
+		RenderOauth2ErrorWithoutRedirect(ctx, oauth2error.Error, oauth2error.ErrorDescription)
 		return
 	}
-
-	// After we validated the redirect URI we can use it as the trusted redirect URI
-	redirectUri = oauth2request.RedirectURI
+	redirectUri := oauth2request.RedirectURI
 
 	// Currenty we dont support request obejct as per OIDCC-6.1. We reject the request if present
 	if oauth2request.Request != "" {

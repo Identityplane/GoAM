@@ -1,0 +1,33 @@
+description: Sign in through the OpenID Foundation test provider
+start: init
+nodes:
+  init:
+    name: init
+    use: init
+    next:
+      start: federate
+  federate:
+    name: federate
+    use: genericOIDCLogin
+    custom_config:
+      issuer: https://goam.localhost:8443/test/a/goam-rp/
+      client_id: goam-basic-rp
+      client_secret: goam-basic-rp-local-test-only-0001
+      redirect_uri: https://rp.goam.localhost:8443/oidcconformancetest/customers/authui/basic-rp/callback
+      scope: openid profile email
+    next:
+      oidc_new_user: success
+      oidc_existing_user: success
+      oidc_failure: failure
+  success:
+    name: success
+    use: successResult
+    custom_config:
+      message: GoAM RP login successful
+    next: {}
+  failure:
+    name: failure
+    use: failureResult
+    custom_config:
+      message: GoAM RP login failed
+    next: {}

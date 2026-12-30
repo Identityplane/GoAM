@@ -617,8 +617,7 @@ func (s *OAuth2Service) ValidateRedirectUri(oauth2request *model.AuthorizeReques
 		}
 	}
 
-	// validate if the redirect_uir is in the list of allowed redirect uris
-	if oauth2request.RedirectURI != "" && !slices.Contains(application.RedirectUris, oauth2request.RedirectURI) {
+	if !slices.Contains(application.RedirectUris, oauth2request.RedirectURI) {
 		return oauth2.NewOAuth2Error(oauth2.ErrorInvalidRequest, "Invalid redirect URI")
 	}
 

@@ -25,8 +25,11 @@ services:
       context: .
       dockerfile_inline: |
         FROM registry.gitlab.com/openid/conformance-suite/nginx@sha256:71b977fa2951591f66487fac53a9c63e67778b983ebf53d2a7474a63c875b0a5
+        COPY --chmod=755 local-tls.sh /docker-entrypoint.d/40-local-tls.sh
         COPY provider.conf /etc/nginx/provider.conf
         RUN sed -i -e 's/server_name localhost;/server_name localhost goam.localhost;/' -e '/^http {/a\    include /etc/nginx/provider.conf;' /etc/nginx/nginx.conf
+    volumes:
+      - suite-tls:/suite-tls
     ports:
       - "127.0.0.1:8443:8443"
       - "127.0.0.1:8444:8444"
@@ -36,8 +39,34 @@ services:
         aliases:
           - goam.localhost
           - provider.goam.localhost
+          - rp.goam.localhost
     depends_on:
       - server
+
+  rp-ui:
+    profiles: [rp]
+    image: ${GOAM_RP_UI_IMAGE:-goiam-authui:local}
+    pull_policy: never
+  rp:
+    profiles: [rp]
+    build:
+      context: ./rp
+      dockerfile_inline: |
+        FROM ${GOAM_RP_IMAGE:-goiam:local}
+        COPY tenants /rp-config/tenants
+    environment:
+      GOAM_REALM_CONFIGURATION_FOLDER: /rp-config
+      GOAM_DB: /tmp/rp.db?_foreign_keys=on
+      GOAM_RUN_DB_MIGRATIONS: "true"
+      GOAM_AUTHUI_URI_BASE: http://rp-ui:3000
+      SSL_CERT_FILE: /suite-tls/goam.crt
+    tmpfs:
+      - /tmp
+    volumes:
+      - suite-tls:/suite-tls:ro
+    depends_on:
+      - nginx
+      - rp-ui
 
   runner:
     build:
@@ -46,6 +75,7 @@ services:
         FROM mcr.microsoft.com/playwright/python:v1.55.0-noble
         RUN pip install --no-cache-dir playwright==1.55.0
         COPY conformance/run.py /work/run.py
+        COPY conformance/rp/testplan.json /rp-testplan.json
         COPY config/tenants/oidcconformancetest/testplan.json /testplan.json
     profiles: [test]
     working_dir: /work
@@ -55,6 +85,7 @@ services:
 
 volumes:
   mongodb-data:
+  suite-tls:
 
 networks:
   default:

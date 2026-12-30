@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Identityplane/GoAM/internal/lib"
 	"github.com/Identityplane/GoAM/pkg/model"
@@ -13,29 +14,22 @@ import (
 )
 
 const (
-	CONFIG_ISSUER        = "issuer"
-	CONFIG_CLIENT_ID     = "client_id"
-	CONFIG_CLIENT_SECRET = "client_secret"
-	CONFIG_REDIRECT_URI  = "redirect_uri"
-	CONFIG_SCOPE         = "scope"
-	CONFIG_CLAIMS        = "claims"
+	CONFIG_ISSUER            = "issuer"
+	CONFIG_CLIENT_ID         = "client_id"
+	CONFIG_CLIENT_SECRET     = "client_secret"
+	CONFIG_REDIRECT_URI      = "redirect_uri"
+	CONFIG_SCOPE             = "scope"
+	CONFIG_CLAIMS            = "claims"
+	CONFIG_CLOCK_SKEW        = "clock_skew_seconds"
+	CONFIG_TRUSTED_AUDIENCES = "trusted_audiences"
 
 	CONDITION_OIDC_FAILURE       = "oidc_failure"
 	CONDITION_OIDC_NEW_USER      = "oidc_new_user"
 	CONDITION_OIDC_EXISTING_USER = "oidc_existing_user"
 )
 
-// GenericOIDCLoginNode is a node that logs in a user using a generic OIDC provider like
-// Google, Apple, Microsoft, etc.
-// It handles the entire OIDC flow and returns back to GoAM to sign in or create a user
-// If successfull the node creates a oidc attribute for the user and also looks up if the user already exists
-//
-// OIDC Details:
-// This node uses the userinfo endpoint to get the user's claims instead of the id_token.
-// this is because this flow is more secure and the user info endpoint can contain additional claims that are not included in the id_token
-// This node also uses the oidc server metadata to discover the endpoints and the supported algorithms
-// OIDC serviers without the .well-known/openid-configuration endpoint are not supported at this time but will
-// be added in the future with a custom config via the node config.
+// GenericOIDCLoginNode verifies the provider's ID token before requesting
+// additional claims from UserInfo. Both must identify the same subject.
 var GenericOIDCLoginNode = &model.NodeDefinition{
 	Name:            "genericOIDCLogin",
 	PrettyName:      "Generic OIDC Login",
@@ -44,12 +38,14 @@ var GenericOIDCLoginNode = &model.NodeDefinition{
 	Type:            model.NodeTypeQueryWithLogic,
 	RequiredContext: []string{},
 	CustomConfigOptions: map[string]string{
-		CONFIG_ISSUER:        "The issuer of the OIDC provider",
-		CONFIG_CLIENT_ID:     "The client id of the OIDC provider",
-		CONFIG_CLIENT_SECRET: "The client secret of the OIDC provider",
-		CONFIG_REDIRECT_URI:  "The redirect uri of the OIDC provider",
-		CONFIG_SCOPE:         "The scope of the OIDC provider",
-		CONFIG_CLAIMS:        "The claims of the OIDC provider",
+		CONFIG_ISSUER:            "The issuer of the OIDC provider",
+		CONFIG_CLIENT_ID:         "The client id of the OIDC provider",
+		CONFIG_CLIENT_SECRET:     "The client secret of the OIDC provider",
+		CONFIG_REDIRECT_URI:      "The redirect uri of the OIDC provider",
+		CONFIG_SCOPE:             "The scope of the OIDC provider",
+		CONFIG_CLAIMS:            "The claims of the OIDC provider",
+		CONFIG_CLOCK_SKEW:        "Clock tolerance for iat and nbf in seconds (0–300, default 60)",
+		CONFIG_TRUSTED_AUDIENCES: "Space-separated additional trusted ID token audiences",
 	},
 	OutputContext:        []string{"oidcLoginResult"},
 	PossibleResultStates: []string{CONDITION_OIDC_FAILURE, CONDITION_OIDC_NEW_USER, CONDITION_OIDC_EXISTING_USER},
@@ -63,82 +59,69 @@ var GenericOIDCLoginNode = &model.NodeDefinition{
 
 func RunGenericOIDCLoginNode(state *model.AuthenticationSession, node *model.GraphNode, input map[string]string, services *model.Repositories) (*model.NodeResult, error) {
 
-	ctx := context.Background()
-
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if state.Context == nil {
+		state.Context = make(map[string]string)
+	}
 	oauth2Config, provider, issuer, err := getOauth2Config(ctx, node, state)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get oauth2 config: %w", err)
 	}
 
-	// if we have a code in the input we exchange it for an access token
-	code := input["code"]
-	if code != "" {
-		oidcAttributeValue, err := finishOidcLogin(ctx, state, node, oauth2Config, provider, input, issuer)
-		if err != nil {
-			state.Context["oidc_error"] = err.Error()
-			return model.NewNodeResultWithCondition(CONDITION_OIDC_FAILURE)
-		}
-		return initUserAndFinish(ctx, state, oidcAttributeValue, services)
+	if len(input) == 0 {
+		return performOidcLogin(state, oauth2Config)
 	}
 
-	// otherwise we perform the login
-	return performOidcLogin(ctx, state, node, oauth2Config, provider)
+	identity, err := finishOidcLogin(ctx, state, node, oauth2Config, provider, input, issuer)
+	if err != nil {
+		state.Context["oidc_error"] = err.Error()
+		return model.NewNodeResultWithCondition(CONDITION_OIDC_FAILURE)
+	}
+	return initUserAndFinish(ctx, state, identity, services)
 }
 
-func performOidcLogin(ctx context.Context, state *model.AuthenticationSession, node *model.GraphNode, oauth2Config *oauth2.Config, provider *oidc.Provider) (*model.NodeResult, error) {
-
-	// Generate a random state and safe it to the state if it doesn't exist yet
-	// This ensures that double-initiation (e.g. via Next.js dev mode) doesn't invalidate the state
-	randomState := state.Context["oidc_state"]
-	if randomState == "" {
-		randomState = lib.GenerateSecureSessionID()
-		state.Context["oidc_state"] = randomState
+func performOidcLogin(state *model.AuthenticationSession, config *oauth2.Config) (*model.NodeResult, error) {
+	// Resuming the Auth UI can request the same prompt twice before the callback.
+	if state.Context["oidc_state"] == "" || state.Context["oidc_nonce"] == "" {
+		state.Context["oidc_state"] = lib.GenerateSecureSessionID()
+		state.Context["oidc_nonce"] = lib.GenerateSecureSessionID()
+		state.Context["oidc_redirect_url"] = config.RedirectURL
 	}
-
-	// Ensure we remember the same redirect url as in the authorize request
-	state.Context["oidc_redirect_url"] = oauth2Config.RedirectURL
-
-	// Get the redirect url
-	authCodeUrl := oauth2Config.AuthCodeURL(randomState)
-
-	// return the redirect
+	delete(state.Context, "oidc_error")
 	return model.NewNodeResultWithPrompts(map[string]string{
-		"__redirect": authCodeUrl,
+		"__redirect": config.AuthCodeURL(state.Context["oidc_state"], oidc.Nonce(state.Context["oidc_nonce"])),
 	})
 }
 
-func finishOidcLogin(ctx context.Context, state *model.AuthenticationSession, node *model.GraphNode, oauth2Config *oauth2.Config, provider *oidc.Provider, input map[string]string, issuer string) (*attributes.OidcAttributeValue, error) {
+func finishOidcLogin(ctx context.Context, state *model.AuthenticationSession, node *model.GraphNode, config *oauth2.Config, provider *oidc.Provider, input map[string]string, issuer string) (*attributes.OidcAttributeValue, error) {
+	// Consume the transaction even when the provider returns an error.
+	expectedState := state.Context["oidc_state"]
+	nonce := state.Context["oidc_nonce"]
+	redirect := state.Context["oidc_redirect_url"]
+	delete(state.Context, "oidc_state")
+	delete(state.Context, "oidc_nonce")
+	delete(state.Context, "oidc_redirect_url")
 
-	code := input["code"]
-	stateValue := input["state"]
-
-	// Check if the state is valid
-	if stateValue != state.Context["oidc_state"] {
+	if expectedState == "" || input["state"] != expectedState {
 		return nil, fmt.Errorf("invalid state")
 	}
-
-	// Load the redirect url from the state
-	oauth2Config.RedirectURL = state.Context["oidc_redirect_url"]
-	if oauth2Config.RedirectURL == "" {
-		return nil, fmt.Errorf("redirect url is required")
+	if nonce == "" || redirect == "" || redirect != config.RedirectURL {
+		return nil, fmt.Errorf("invalid OIDC login session")
+	}
+	if input["code"] == "" || input["error"] != "" {
+		return nil, fmt.Errorf("OIDC authorization failed")
 	}
 
-	opts := []oauth2.AuthCodeOption{
-		oauth2.SetAuthURLParam("state", stateValue),
-	}
-
-	// Exchange the code for an access token
-	oauth2Token, err := oauth2Config.Exchange(ctx, code, opts...)
+	token, err := config.Exchange(ctx, input["code"])
 	if err != nil {
-		return nil, fmt.Errorf("failed to exchange code for token: %w", err)
+		return nil, fmt.Errorf("OIDC token exchange failed")
 	}
-
-	oidcAttributeValue, err := getOidcAttributeValue(oauth2Token, oauth2Config, provider, issuer)
+	idToken, err := verifyIDToken(ctx, provider, token, issuer, config.ClientID, nonce, node.CustomConfig)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get oidc attribute value: %w", err)
+		return nil, err
 	}
-
-	return oidcAttributeValue, nil
+	return getOidcAttributeValue(ctx, token, config, provider, idToken)
 }
 
 func initUserAndFinish(ctx context.Context, state *model.AuthenticationSession, oidcAttributeValue *attributes.OidcAttributeValue, services *model.Repositories) (*model.NodeResult, error) {
@@ -250,11 +233,14 @@ func getRedirectUrl(node *model.GraphNode, state *model.AuthenticationSession) s
 }
 
 // Get the oidc attribute value from the oauth2 token and config
-func getOidcAttributeValue(oauth2Token *oauth2.Token, oauth2Config *oauth2.Config, provider *oidc.Provider, issuer string) (*attributes.OidcAttributeValue, error) {
+func getOidcAttributeValue(ctx context.Context, oauth2Token *oauth2.Token, oauth2Config *oauth2.Config, provider *oidc.Provider, idToken *oidc.IDToken) (*attributes.OidcAttributeValue, error) {
 
-	userInfo, err := provider.UserInfo(context.Background(), oauth2.StaticTokenSource(oauth2Token))
+	userInfo, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(oauth2Token))
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user info: %w", err)
+		return nil, fmt.Errorf("failed to get user info")
+	}
+	if userInfo.Subject != idToken.Subject {
+		return nil, fmt.Errorf("UserInfo subject does not match ID token")
 	}
 
 	// The scope is wither the extra scope form the oauth2 token response or the oauth2 config scopes
@@ -277,13 +263,13 @@ func getOidcAttributeValue(oauth2Token *oauth2.Token, oauth2Config *oauth2.Confi
 	}
 
 	return &attributes.OidcAttributeValue{
-		Issuer:       issuer,
+		Issuer:       idToken.Issuer,
 		ClientId:     oauth2Config.ClientID,
 		Scope:        strings.Join(scopes, " "),
 		AccessToken:  oauth2Token.AccessToken,
 		RefreshToken: oauth2Token.RefreshToken,
 		ExpiresIn:    oauth2Token.ExpiresIn,
-		Sub:          userInfo.Subject,
+		Sub:          idToken.Subject,
 		Claims:       claims,
 	}, nil
 }
