@@ -1,6 +1,5 @@
 realm: customers
 realm_name: Test realm for OIDC conformance tests
-#base_url: https://010354c3e77a.ngrok-free.app/oidcconformancetest/customers # Overwritte this url with your own public url for the realm
 
 flows:
   mock_success:
@@ -21,7 +20,7 @@ applications:
       - refresh_token
       - client_credentials
     redirect_uris:
-      - "https://localhost.emobix.co.uk:8443/test/"
+      - "https://goam.localhost:8443/test/"
     allowed_authentication_flows:
       - "mock_success"
     allowed_scopes:
@@ -71,7 +70,7 @@ applications:
       - refresh_token
       - client_credentials
     redirect_uris:
-      - "https://localhost.emobix.co.uk:8443/test/"
+      - "https://goam.localhost:8443/test/"
     allowed_authentication_flows:
       - "mock_success"
     allowed_scopes:
