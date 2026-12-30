@@ -12,7 +12,7 @@ nodes:
     name: askEmail
     use: askEmail
     custom_config:
-      message: Please register your account
+      message: Enter your email address to sign in
     next:
       submitted: emailOTP
 
@@ -24,7 +24,17 @@ nodes:
       resend_in_seconds: 10
     next:
       success-registered-email: successResult
-      success-unkown-email: successResult
+      success-unkown-email: createUser
+      success-new-email-for-user: failureResult
+
+  createUser:
+    name: createUser
+    use: createUser
+    custom_config:
+      checkEmailUnique: "true"
+    next:
+      success: successResult
+      existing: failureResult
   
   failureResult:
     name: failureResult
