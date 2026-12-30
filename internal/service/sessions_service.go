@@ -331,3 +331,29 @@ func (s *sessionsService) LoadAndDeleteRefreshTokenSession(ctx context.Context, 
 
 	return session, nil
 }
+
+// LoadGrant reads a candidate for validation. Only ExchangeGrant can consume it.
+func (s *sessionsService) LoadGrant(ctx context.Context, tenant, realm, clientID, credential string, refresh bool) (*model.ClientSession, error) {
+	if credential == "" {
+		return nil, nil
+	}
+	hash := lib.HashString(credential)
+	var session *model.ClientSession
+	var err error
+	if refresh {
+		session, err = s.clientSessionDB.GetClientSessionByRefreshToken(ctx, tenant, realm, hash)
+	} else {
+		session, err = s.clientSessionDB.GetClientSessionByAuthCode(ctx, tenant, realm, hash)
+		if session == nil && err == nil {
+			// A previous redemption may have issued tokens. Revoke only this client's family.
+			_, err = s.ExchangeGrant(ctx, &model.ClientSession{Tenant: tenant, Realm: realm, ClientID: clientID, AuthCodeHash: hash})
+		}
+	}
+	if err != nil || session == nil || session.ClientID != clientID || !s.timeProvider.Now().Before(session.Expire) {
+		return nil, err
+	}
+	return session, nil
+}
+func (s *sessionsService) ExchangeGrant(ctx context.Context, source *model.ClientSession, tokens ...*model.ClientSession) (bool, error) {
+	return s.clientSessionDB.ExchangeGrant(ctx, source, tokens...)
+}

@@ -14,6 +14,10 @@ const (
 
 // Valid OAuth2 error codes as defined in RFC 6749
 const (
+	ErrorInvalidClient           = "invalid_client"
+	ErrorInvalidToken            = "invalid_token"
+	ErrorUnsupportedGrantType    = "unsupported_grant_type"
+	ErrorRequestURINotSupported  = "request_uri_not_supported"
 	ErrorInvalidRequest          = "invalid_request"
 	ErrorInvalidGrant            = "invalid_grant"
 	ErrorUnauthorizedClient      = "unauthorized_client"

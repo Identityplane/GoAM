@@ -1,6 +1,5 @@
 realm: customers
 realm_name: Test realm for OIDC conformance tests
-#base_url: https://010354c3e77a.ngrok-free.app/oidcconformancetest/customers # Overwritte this url with your own public url for the realm
 
 flows:
   mock_success:
@@ -21,7 +20,7 @@ applications:
       - refresh_token
       - client_credentials
     redirect_uris:
-      - "https://localhost.emobix.co.uk:8443/test/"
+      - "https://goam.localhost:8443/test/a/goam-basic/callback"
     allowed_authentication_flows:
       - "mock_success"
     allowed_scopes:
@@ -36,7 +35,8 @@ applications:
     id_token_lifetime: 3600
     settings:
       oauth2_settings:
-        compatibility_redirect_uri_prefix_check: true # Enables prefix check for oauth2.0 compatibility. OAuth2.1 does not support this and requires exact match.
+        allowed_claims: ["name"]
+        compatibility_redirect_uri_prefix_check: false
         load_user_from_login_session: true # Enables loading the user from the login session instead of the database
         show_error_page_instead_of_redirect: false # If true the error page will be shown instead of the redirect to the client application
       arc_mapping:
@@ -54,6 +54,7 @@ applications:
       - email
     allowed_grants:
       - authorization_code
+      - authorization_code_pkce
     redirect_uris:
       - http://localhost:8081/acme/customers/authui/oidc-federation/callback
     allowed_authentication_flows:
@@ -71,7 +72,7 @@ applications:
       - refresh_token
       - client_credentials
     redirect_uris:
-      - "https://localhost.emobix.co.uk:8443/test/"
+      - "https://goam.localhost:8443/test/a/goam-basic/callback"
     allowed_authentication_flows:
       - "mock_success"
     allowed_scopes:
@@ -81,6 +82,6 @@ applications:
     id_token_lifetime: 3600
     settings:
       oauth2_settings:
-        compatibility_redirect_uri_prefix_check: true # Enables prefix check for oauth2.0 compatibility. OAuth2.1 does not support this and requires exact match.
+        compatibility_redirect_uri_prefix_check: false
         load_user_from_login_session: true # Enables loading the user from the login session instead of the database
         show_error_page_instead_of_redirect: false # If true the error page will be shown instead of the redirect to the client application

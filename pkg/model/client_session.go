@@ -32,6 +32,8 @@ type ClientSession struct {
 
 	// AuthCodeHash is the hashed authorization code
 	AuthCodeHash string `json:"-"`
+	// GrantHash links issued tokens, including refresh descendants, to the code.
+	GrantHash string `json:"-"`
 
 	// UserID is the ID of the user associated with this session
 	UserID string `json:"user_id"`

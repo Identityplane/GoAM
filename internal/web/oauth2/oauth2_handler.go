@@ -22,50 +22,77 @@ import (
 // @Summary OAuth2 Authorization Endpoint
 // @Description Handles the OAuth2 authorization request and redirects to the client's redirect URI
 // @Tags OAuth2
-// @Accept json
 // @Produce json
 // @Param tenant path string true "Tenant ID"
 // @Param realm path string true "Realm ID"
+// @Param client_id query string true "Client ID"
 // @Param redirect_uri query string true "Redirect URI"
 // @Param response_type query string true "Response Type"
 // @Param scope query string true "Scope"
-// @Param state query string true "State"
-// @Param code_challenge query string true "Code Challenge"
-// @Param code_challenge_method query string true "Code Challenge Method"
-// @Success 302 {string} string "Redirect to client's redirect URI"
+// @Param state query string false "State"
+// @Param code_challenge query string false "Code Challenge"
+// @Param code_challenge_method query string false "Code Challenge Method"
+// @Success 303 {string} string "Redirect to client's redirect URI"
 // @Failure 400 {string} string "Invalid request parameters"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /{tenant}/{realm}/oauth2/authorize [get]
 func HandleAuthorizeEndpoint(ctx *fasthttp.RequestCtx) {
+	handleAuthorize(ctx, ctx.QueryArgs())
+}
+
+// HandleAuthorizePostEndpoint accepts a form-encoded authorization request.
+// @Summary OAuth2 Authorization Endpoint (POST)
+// @Tags OAuth2
+// @Accept x-www-form-urlencoded
+// @Produce json
+// @Param tenant path string true "Tenant ID"
+// @Param realm path string true "Realm ID"
+// @Param client_id formData string true "Client ID"
+// @Param redirect_uri formData string true "Redirect URI"
+// @Param response_type formData string true "Response Type"
+// @Param scope formData string true "Scope"
+// @Param state formData string false "State"
+// @Param code_challenge formData string false "Code Challenge"
+// @Param code_challenge_method formData string false "Code Challenge Method"
+// @Success 303 {string} string "Redirect to client's redirect URI"
+// @Failure 400 {string} string "Invalid request parameters"
+// @Failure 500 {string} string "Internal Server Error"
+// @Router /{tenant}/{realm}/oauth2/authorize [post]
+func HandleAuthorizePostEndpoint(ctx *fasthttp.RequestCtx) {
+	handleAuthorize(ctx, ctx.PostArgs())
+}
+
+func handleAuthorize(ctx *fasthttp.RequestCtx, args *fasthttp.Args) {
 	tenant := ctx.UserValue("tenant").(string)
 	realm := ctx.UserValue("realm").(string)
-	flowId := string(ctx.QueryArgs().Peek("flow"))
-
-	// Parse URL parameters
-	oauth2request := &model.AuthorizeRequest{
-		ClientID:            string(ctx.QueryArgs().Peek("client_id")),
-		RedirectURI:         string(ctx.QueryArgs().Peek("redirect_uri")),
-		ResponseType:        string(ctx.QueryArgs().Peek("response_type")),
-		Scope:               strings.Split(string(ctx.QueryArgs().Peek("scope")), " "),
-		State:               string(ctx.QueryArgs().Peek("state")),
-		CodeChallenge:       string(ctx.QueryArgs().Peek("code_challenge")),
-		CodeChallengeMethod: string(ctx.QueryArgs().Peek("code_challenge_method")),
-		Claims:              strings.Split(string(ctx.QueryArgs().Peek("claims")), " "),
-		Nonce:               string(ctx.QueryArgs().Peek("nonce")),
-		Prompt:              string(ctx.QueryArgs().Peek("prompt")),
-		AcrValues:           strings.Split(string(ctx.QueryArgs().Peek("acr_values")), " "),
-		Request:             string(ctx.QueryArgs().Peek("request")),
-	}
-
-	// If the max_age parameter is set we add it to the oauth2 request
-	if ctx.QueryArgs().Has("max_age") {
-		maxAge, err := ctx.QueryArgs().GetUint("max_age")
-		if err == nil {
-			oauth2request.MaxAge = &maxAge
+	flowId := string(args.Peek("flow"))
+	seen := map[string]bool{}
+	repeated := false
+	args.VisitAll(func(key, _ []byte) {
+		if seen[string(key)] {
+			repeated = true
 		}
+		seen[string(key)] = true
+	})
+	if repeated {
+		RenderOauth2ErrorWithoutRedirect(ctx, oauth2.ErrorInvalidRequest, "Duplicate authorization parameter")
+		return
 	}
 
-	var redirectUri string = ""
+	oauth2request := &model.AuthorizeRequest{
+		ClientID:            string(args.Peek("client_id")),
+		RedirectURI:         string(args.Peek("redirect_uri")),
+		ResponseType:        string(args.Peek("response_type")),
+		Scope:               strings.Fields(string(args.Peek("scope"))),
+		State:               string(args.Peek("state")),
+		CodeChallenge:       string(args.Peek("code_challenge")),
+		CodeChallengeMethod: string(args.Peek("code_challenge_method")),
+
+		Nonce:     string(args.Peek("nonce")),
+		Prompt:    string(args.Peek("prompt")),
+		AcrValues: strings.Split(string(args.Peek("acr_values")), " "),
+		Request:   string(args.Peek("request")),
+	}
 
 	// Load the client from the database
 	application, ok := service.GetServices().ApplicationService.GetApplication(tenant, realm, oauth2request.ClientID)
@@ -79,26 +106,65 @@ func HandleAuthorizeEndpoint(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Take the first redirect URI as the trusted redirect URI
-	redirectUri = application.RedirectUris[0]
-
-	// Check if the redirect URI is trusted
+	// A rejected callback must never result in a redirect, even to a default URI.
 	oauth2error := service.GetServices().OAuth2Service.ValidateRedirectUri(oauth2request, application)
 	if oauth2error != nil {
-		RenderOauth2Error(ctx, oauth2error.Error, oauth2error.ErrorDescription, oauth2request, redirectUri, application)
+		RenderOauth2ErrorWithoutRedirect(ctx, oauth2error.Error, oauth2error.ErrorDescription)
 		return
 	}
+	redirectUri := oauth2request.RedirectURI
 
-	// After we validated the redirect URI we can use it as the trusted redirect URI
-	redirectUri = oauth2request.RedirectURI
+	loadedRealm, found := service.GetServices().RealmService.GetRealm(tenant, realm)
+	if !found {
+		RenderOauth2ErrorWithoutRedirect(ctx, oauth2.ErrorInvalidRequest, "Unknown realm")
+		return
+	}
+	oauth2request.Issuer = webutils.GetUrlForRealm(ctx, loadedRealm.Config)
+	reject := func(code, msg string) { RenderOauth2Error(ctx, code, msg, oauth2request, redirectUri, application) }
+	if args.Has("max_age") {
+		maxAge, err := args.GetUint("max_age")
+		if err != nil || int64(maxAge) > 9223372036 {
+			reject(oauth2.ErrorInvalidRequest, "Invalid max_age")
+			return
+		}
+		oauth2request.MaxAge = &maxAge
+	}
+	if args.Has("request_uri") {
+		reject(oauth2.ErrorRequestURINotSupported, "Request URI not supported")
+		return
+	}
+	if args.Has("claims") {
+		if err := json.Unmarshal(args.Peek("claims"), &oauth2request.Claims); err != nil || oauth2request.Claims == nil {
+			reject(oauth2.ErrorInvalidRequest, "Invalid claims request")
+			return
+		}
+		for _, group := range []map[string]*model.ClaimRequest{oauth2request.Claims.IDToken, oauth2request.Claims.UserInfo} {
+			for _, claim := range group {
+				if claim != nil && claim.Value != nil && claim.Values != nil {
+					reject(oauth2.ErrorInvalidRequest, "Incompatible claim constraints")
+					return
+				}
+			}
+		}
+		if acr := oauth2request.Claims.IDToken["acr"]; acr != nil {
+			values := acr.Values
+			if acr.Value != nil {
+				values = []any{acr.Value}
+			}
+			for _, v := range values {
+				if str, ok := v.(string); ok {
+					oauth2request.AcrValues = append(oauth2request.AcrValues, str)
+				}
+			}
+		}
+	}
 
-	// Currenty we dont support request obejct as per OIDCC-6.1. We reject the request if present
+	// Request objects are unsupported (OIDC Core 6.1).
 	if oauth2request.Request != "" {
 		RenderOauth2Error(ctx, oauth2.ErrorRequestNotSupported, "Request object not supported", oauth2request, redirectUri, nil)
 		return
 	}
 
-	// Currenty we dont support request obejct as per OIDCC-6.1. We reject the request if present
 	// If there are no allowed flows we return an error
 	if len(application.AllowedAuthenticationFlows) == 0 {
 		RenderOauth2Error(ctx, oauth2.ErrorInvalidRequest, "No allowed authentication flows", oauth2request, redirectUri, application)
@@ -108,13 +174,6 @@ func HandleAuthorizeEndpoint(ctx *fasthttp.RequestCtx) {
 	flowId, acrValue, err := getFlowIdForRequest(flowId, oauth2request, application)
 	if err != nil {
 		RenderOauth2Error(ctx, oauth2.ErrorInvalidRequest, err.Error(), oauth2request, redirectUri, application)
-		return
-	}
-
-	// Load the realm
-	loadedRealm, ok := service.GetServices().RealmService.GetRealm(tenant, realm)
-	if !ok {
-		RenderOauth2Error(ctx, oauth2.ErrorInvalidRequest, "Realm not found: "+flowId, oauth2request, redirectUri, application)
 		return
 	}
 
@@ -206,13 +265,13 @@ func peekGraphExecutionForPromptParameter(session *model.AuthenticationSession, 
 	asksForPrompts := !flowCompleted && (newSession.Prompts != nil)
 
 	// If prompt parameter is set to none but there is prompt to the user we return an error
-	if session.Oauth2SessionInformation.AuthorizeRequest.Prompt == "none" && asksForPrompts {
+	if session.Oauth2SessionInformation.AuthorizeRequest.HasPrompt("none") && asksForPrompts {
 		return nil, &oauth2.OAuth2Error{Error: oauth2.ErrorLoginRequired, ErrorDescription: "Login required"}
 	}
 
 	// If prompt parameter is set to login but the flow completed without asking for prompts,
 	// this is an error because prompt=login requires user interaction
-	if session.Oauth2SessionInformation.AuthorizeRequest.Prompt == "login" && flowCompleted {
+	if session.Oauth2SessionInformation.AuthorizeRequest.HasPrompt("login") && flowCompleted {
 		return nil, &oauth2.OAuth2Error{Error: oauth2.ErrorServerError, ErrorDescription: "No login required but prompt parameter is set to login"}
 	}
 
@@ -259,7 +318,7 @@ func FinishOauth2AuthorizationEndpoint(ctx *fasthttp.RequestCtx) {
 	}
 
 	// Build the redirect URL with the response parameters
-	redirectURL := redirectUri + "?" + service.GetServices().OAuth2Service.ToQueryString(response)
+	redirectURL := appendResponse(redirectUri, service.GetServices().OAuth2Service.ToQueryString(response))
 
 	// Set the response headers
 	ctx.SetStatusCode(fasthttp.StatusSeeOther)
@@ -297,10 +356,21 @@ func HandleTokenEndpoint(ctx *fasthttp.RequestCtx) {
 	body := ctx.PostBody()
 	bodyParams, err := url.ParseQuery(string(body))
 	if err != nil {
-		RenderOauth2Error(ctx, oauth2.ErrorInvalidRequest, "Invalid request body", nil, "", nil)
+		RenderOauth2ErrorWithoutRedirect(ctx, oauth2.ErrorInvalidRequest, "Invalid request body")
 		return
 	}
 
+	for _, values := range bodyParams {
+		if len(values) > 1 {
+			RenderOauth2ErrorWithoutRedirect(ctx, oauth2.ErrorInvalidRequest, "Duplicate token parameter")
+			return
+		}
+	}
+	if len(ctx.Request.Header.Peek("Authorization")) > 0 && bodyParams.Has("client_secret") {
+		RenderOauth2ErrorWithoutRedirect(ctx, oauth2.ErrorInvalidRequest, "Multiple authentication methods")
+		return
+	}
+	tokenRequest.RedirectURI = bodyParams.Get("redirect_uri")
 	// parse the body parameters to the token request
 	tokenRequest.Code = bodyParams.Get("code")
 	tokenRequest.CodeVerifier = bodyParams.Get("code_verifier")
@@ -346,7 +416,7 @@ func getClientAuthenticationFromRequest(ctx *fasthttp.RequestCtx) oauth2.Oauth2C
 
 	// If we have an Authorization header with Basic we use it
 	authorization := string(ctx.Request.Header.Peek("Authorization"))
-	if strings.HasPrefix(authorization, "Basic ") {
+	if len(authorization) >= 6 && strings.EqualFold(authorization[:6], "Basic ") {
 
 		// Base 64 decode the client id and secret
 		decoded, err := base64.StdEncoding.DecodeString(authorization[6:])
@@ -355,13 +425,21 @@ func getClientAuthenticationFromRequest(ctx *fasthttp.RequestCtx) oauth2.Oauth2C
 			basicAuth := strings.SplitN(string(decoded), ":", 2)
 
 			if len(basicAuth) == 2 {
-				clientAuthentication.ClientID = basicAuth[0]
-				clientAuthentication.ClientSecret = basicAuth[1]
+				id, e1 := url.QueryUnescape(basicAuth[0])
+				secret, e2 := url.QueryUnescape(basicAuth[1])
+				if e1 != nil || e2 != nil {
+					return clientAuthentication
+				}
+				clientAuthentication.ClientID = id
+				clientAuthentication.ClientSecret = secret
 				return clientAuthentication
 			}
 		}
 	}
 
+	if authorization != "" {
+		return clientAuthentication
+	}
 	// parse request parameter from application/x-www-form-urlencoded
 	body := ctx.PostBody()
 	bodyParams, err := url.ParseQuery(string(body))
@@ -379,6 +457,11 @@ func RenderOauth2ErrorWithoutRedirect(ctx *fasthttp.RequestCtx, errorCode string
 
 	// Set the status code to 400 and the content type to json
 	ctx.SetStatusCode(fasthttp.StatusBadRequest)
+	if errorCode == oauth2.ErrorInvalidClient && len(ctx.Request.Header.Peek("Authorization")) > 0 {
+		ctx.SetStatusCode(fasthttp.StatusUnauthorized)
+		ctx.Response.Header.Set("WWW-Authenticate", `Basic realm="token"`)
+	}
+	ctx.Response.Header.Set("Cache-Control", "no-store")
 	ctx.SetContentType("application/json")
 
 	// Build the error response
@@ -412,6 +495,9 @@ func RenderOauth2Error(ctx *fasthttp.RequestCtx, errorCode string, errorDescript
 
 	// Build query parameters using url.Values for proper encoding
 	params := url.Values{}
+	if oauth2request.Issuer != "" {
+		params.Set("iss", oauth2request.Issuer)
+	}
 	params.Add("error", errorCode)
 	params.Add("error_description", errorDescription)
 	if oauth2request.State != "" {
@@ -419,7 +505,7 @@ func RenderOauth2Error(ctx *fasthttp.RequestCtx, errorCode string, errorDescript
 	}
 
 	// Build the redirect URL with encoded parameters
-	redirectURL := redirectURI + "?" + params.Encode()
+	redirectURL := appendResponse(redirectURI, params.Encode())
 
 	// Set the response headers
 	ctx.SetStatusCode(fasthttp.StatusSeeOther)
@@ -471,4 +557,11 @@ func getFlowIdForRequest(queryFlowId string, oauth2request *model.AuthorizeReque
 	}
 
 	return flowId, acr, nil
+}
+
+func appendResponse(callback, params string) string {
+	if strings.Contains(callback, "?") {
+		return callback + "&" + params
+	}
+	return callback + "?" + params
 }

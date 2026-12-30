@@ -168,6 +168,8 @@ type SessionsService interface {
 	// GetClientSessionByAccessToken retrieves a client session by its access token
 	GetClientSessionByAccessToken(ctx context.Context, tenant, realm, accessToken string) (*model.ClientSession, error)
 
+	LoadGrant(ctx context.Context, tenant, realm, clientID, credential string, refresh bool) (*model.ClientSession, error)
+	ExchangeGrant(ctx context.Context, source *model.ClientSession, tokens ...*model.ClientSession) (bool, error)
 	// LoadAndDeleteAuthCodeSession retrieves a client session by auth code and deletes it
 	LoadAndDeleteAuthCodeSession(ctx context.Context, tenant, realm, authCode string) (*model.ClientSession, *model.AuthenticationSession, error)
 
@@ -185,6 +187,7 @@ type JWTService interface {
 	LoadPublicKeys(tenant, realm string) (string, error)
 
 	// SignJWT signs a JWT token with the key for the given tenant and realm
+	SignIDToken(tenant, realm, algorithm string, claims map[string]interface{}) (string, error)
 	SignJWT(tenant, realm string, claims map[string]interface{}) (string, error)
 
 	// GenerateKey generates a new key for a tenant/realm

@@ -68,6 +68,10 @@ func (s *cachedJWTService) LoadPublicKeys(tenant, realm string) (string, error) 
 	return jwks, nil
 }
 
+func (s *cachedJWTService) SignIDToken(tenant, realm, algorithm string, claims map[string]interface{}) (string, error) {
+	return s.jwtService.SignIDToken(tenant, realm, algorithm, claims)
+}
+
 // SignJWT signs a JWT token with the key for the given tenant and realm
 func (s *cachedJWTService) SignJWT(tenant, realm string, claims map[string]interface{}) (string, error) {
 	return s.jwtService.SignJWT(tenant, realm, claims)

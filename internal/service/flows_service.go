@@ -251,6 +251,21 @@ func overwriteNodeSettings(flow *model.FlowDefinition, loadedRealm *services_int
 			node.CustomConfig[configOption] = getConfigurationOption(loadedRealm, definiton, configOption, node)
 		}
 	}
+	// The Auth UI shares one callback within a flow. Require RFC 9207
+	// before exchanging a code if the flow can contact multiple issuers.
+	issuers := map[string]bool{}
+	for _, node := range flow.Nodes {
+		if node.Use == "genericOIDCLogin" {
+			issuers[node.CustomConfig["issuer"]] = true
+		}
+	}
+	if len(issuers) > 1 {
+		for _, node := range flow.Nodes {
+			if node.Use == "genericOIDCLogin" {
+				node.CustomConfig["require_response_issuer"] = "true"
+			}
+		}
+	}
 }
 
 func getConfigurationOption(loadedRealm *services_interface.LoadedRealm, nodeDefiniton *model.NodeDefinition, configOption string, node *model.GraphNode) string {

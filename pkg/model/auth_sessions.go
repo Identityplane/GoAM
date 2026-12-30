@@ -1,6 +1,8 @@
 package model
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Identityplane/GoAM/internal/logger"
@@ -139,6 +141,7 @@ func (s *AuthenticationSession) GetLogger() zerolog.Logger {
 }
 
 type Oauth2Session struct {
+	IDTokenClaims    map[string]any    `json:"id_token_claims,omitempty"`
 	AuthorizeRequest *AuthorizeRequest `json:"authorize_request"`
 	AuthTime         time.Time         `json:"auth_time"`
 	Acr              string            `json:"acr"`
@@ -146,15 +149,16 @@ type Oauth2Session struct {
 
 // AuthorizeRequest represents the parameters for the authorization request
 type AuthorizeRequest struct {
-	ClientID            string   `json:"client_id"`
-	RedirectURI         string   `json:"redirect_uri"`
-	ResponseType        string   `json:"response_type"`
-	Scope               []string `json:"scope"`
-	State               string   `json:"state"`
-	CodeChallenge       string   `json:"code_challenge"`
-	CodeChallengeMethod string   `json:"code_challenge_method"`
-	Request             string   `json:"request"`
-	Claims              []string `json:"claims"`
+	Issuer              string           `json:"issuer,omitempty"`
+	ClientID            string           `json:"client_id"`
+	RedirectURI         string           `json:"redirect_uri"`
+	ResponseType        string           `json:"response_type"`
+	Scope               []string         `json:"scope"`
+	State               string           `json:"state"`
+	CodeChallenge       string           `json:"code_challenge"`
+	CodeChallengeMethod string           `json:"code_challenge_method"`
+	Request             string           `json:"request"`
+	Claims              *RequestedClaims `json:"claims"`
 
 	// Advanced OIDC parameters
 	MaxAge      *int     `json:"max_age"`
@@ -162,4 +166,18 @@ type AuthorizeRequest struct {
 	Prompt      string   `json:"prompt"`
 	IdTokenHint string   `json:"id_token_hint"`
 	AcrValues   []string `json:"acr_values"`
+}
+
+func (r *AuthorizeRequest) HasPrompt(value string) bool {
+	return slices.Contains(strings.Fields(r.Prompt), value)
+}
+
+type RequestedClaims struct {
+	UserInfo map[string]*ClaimRequest `json:"userinfo,omitempty"`
+	IDToken  map[string]*ClaimRequest `json:"id_token,omitempty"`
+}
+type ClaimRequest struct {
+	Essential bool  `json:"essential,omitempty"`
+	Value     any   `json:"value,omitempty"`
+	Values    []any `json:"values,omitempty"`
 }

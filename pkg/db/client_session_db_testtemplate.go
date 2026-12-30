@@ -329,4 +329,80 @@ func TemplateTestClientSessionCRUD(t *testing.T, db ClientSessionDB) {
 			assert.Empty(t, session.Claims)
 		}
 	})
+
+	t.Run("code replay revokes exactly one grant through refresh rotation", func(t *testing.T) {
+		makeSession := func(id string) *model.ClientSession {
+			return &model.ClientSession{Tenant: testTenant, Realm: testRealm, ClientID: testClientID, ClientSessionID: id, Created: now, Expire: now.Add(time.Hour)}
+		}
+		code, access, refresh, other := makeSession("code"), makeSession("access"), makeSession("refresh"), makeSession("other")
+		code.AuthCodeHash = "code-1"
+		access.AccessTokenHash = "access-1"
+		refresh.RefreshTokenHash = "refresh-1"
+		other.AccessTokenHash = "unrelated"
+		require.NoError(t, db.CreateClientSession(ctx, testTenant, testRealm, code))
+		require.NoError(t, db.CreateClientSession(ctx, testTenant, testRealm, other))
+		// A failed token insertion must leave the original grant usable.
+		_, err := db.ExchangeGrant(ctx, code, access, other)
+		require.Error(t, err)
+		ok, err := db.ExchangeGrant(ctx, code, access, refresh)
+		require.NoError(t, err)
+		require.True(t, ok)
+		stored, err := db.GetClientSessionByRefreshToken(ctx, testTenant, testRealm, refresh.RefreshTokenHash)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		require.Equal(t, code.AuthCodeHash, stored.GrantHash)
+		rotated := makeSession("rotated")
+		rotated.RefreshTokenHash = "refresh-2"
+		ok, err = db.ExchangeGrant(ctx, stored, rotated)
+		require.NoError(t, err)
+		require.True(t, ok)
+		wrong := *code
+		wrong.ClientID = "other-client"
+		ok, err = db.ExchangeGrant(ctx, &wrong)
+		require.NoError(t, err)
+		require.False(t, ok)
+		live, err := db.GetClientSessionByAccessToken(ctx, testTenant, testRealm, access.AccessTokenHash)
+		require.NoError(t, err)
+		require.NotNil(t, live)
+		ok, err = db.ExchangeGrant(ctx, code)
+		require.NoError(t, err)
+		require.False(t, ok)
+		for _, id := range []string{"access", "refresh", "rotated", "code"} {
+			gone, err := db.GetClientSessionByID(ctx, testTenant, testRealm, id)
+			require.NoError(t, err)
+			require.Nil(t, gone)
+		}
+		live, err = db.GetClientSessionByAccessToken(ctx, testTenant, testRealm, other.AccessTokenHash)
+		require.NoError(t, err)
+		require.NotNil(t, live)
+	})
+
+	t.Run("two concurrent exchanges cannot both succeed", func(t *testing.T) {
+		code := &model.ClientSession{Tenant: testTenant, Realm: testRealm, ClientID: testClientID, ClientSessionID: "one-code", AuthCodeHash: "race-code", Created: now, Expire: now.Add(time.Hour)}
+		require.NoError(t, db.CreateClientSession(ctx, testTenant, testRealm, code))
+		type result struct {
+			ok  bool
+			err error
+		}
+		results := make(chan result, 2)
+		start := make(chan struct{})
+		for _, id := range []string{"first-token", "second-token"} {
+			go func() {
+				token := &model.ClientSession{Tenant: testTenant, Realm: testRealm, ClientID: testClientID, ClientSessionID: id, AccessTokenHash: id, Created: now, Expire: now.Add(time.Hour)}
+				<-start
+				ok, err := db.ExchangeGrant(ctx, code, token)
+				results <- result{ok, err}
+			}()
+		}
+		close(start)
+		first, second := <-results, <-results
+		require.NoError(t, first.err)
+		require.NoError(t, second.err)
+		require.NotEqual(t, first.ok, second.ok)
+		for _, id := range []string{"first-token", "second-token"} {
+			revoked, err := db.GetClientSessionByAccessToken(ctx, testTenant, testRealm, id)
+			require.NoError(t, err)
+			require.Nil(t, revoked)
+		}
+	})
 }

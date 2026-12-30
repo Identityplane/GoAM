@@ -205,21 +205,25 @@ func TestOAuth2PKCE_E2E(t *testing.T) {
 			jwksObj := jwksResp.JSON().Object()
 			jwksObj.ContainsKey("keys")
 			keys := jwksObj.Value("keys").Array()
-			keys.Length().IsEqual(1) // We expect exactly one key for now
-
-			// Verify the key has the required properties
-			key := keys.Element(0).Object()
-			key.ContainsKey("kty")
-			key.ContainsKey("kid")
-			key.ContainsKey("use")
-			key.ContainsKey("crv")
-			key.ContainsKey("x")
-			key.ContainsKey("y")
-
-			// Verify key type and usage
-			key.Value("kty").String().IsEqual("EC")
-			key.Value("use").String().IsEqual("sig")
-			key.Value("crv").String().IsEqual("P-256")
+			keys.Length().IsEqual(2)
+			types := map[string]string{}
+			for i := 0; i < 2; i++ {
+				key := keys.Element(i).Object()
+				key.Value("use").String().IsEqual("sig")
+				key.Value("kid").String().NotEmpty()
+				key.NotContainsKey("d")
+				alg := key.Value("alg").String().Raw()
+				types[alg] = key.Value("kty").String().Raw()
+				if alg == "ES256" {
+					key.Value("crv").String().IsEqual("P-256")
+					key.ContainsKey("x")
+					key.ContainsKey("y")
+				} else {
+					key.ContainsKey("n")
+					key.ContainsKey("e")
+				}
+			}
+			require.Equal(t, map[string]string{"ES256": "EC", "RS256": "RSA"}, types)
 
 			// Verify ID token format
 			assert.NotEmpty(t, idToken, "ID token should not be empty")

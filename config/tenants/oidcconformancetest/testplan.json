@@ -1,6 +1,8 @@
 {
+    "alias": "goam-basic",
+    "description": "GoAM Basic OP on OrbStack",
     "server": {
-        "discoveryUrl": "https://010354c3e77a.ngrok-free.app/oidcconformancetest/customers/oauth2/.well-known/openid-configuration"
+        "discoveryUrl": "https://provider.goam.localhost:8443/oidcconformancetest/customers/oauth2/.well-known/openid-configuration"
     },
     "client": {
         "client_id": "first_client",
@@ -13,8 +15,5 @@
     "client2": {
         "client_id": "second_client",
         "client_secret": "second_client_secret"
-    },
-    "federation": {
-        "trust_anchor": "https://localhost.emobix.co.uk:8443/test/a/<INSERT TEST ALIAS>/trust-anchor"
     }
 }

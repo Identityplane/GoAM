@@ -168,16 +168,13 @@ func TestGetClientAuthenticationFromRequest(t *testing.T) {
 				// Set Authorization header without "Basic " prefix
 				ctx.Request.Header.Set("Authorization", "Bearer some-token")
 
-				// Should fall back to form body parsing
+				// Never silently switch authentication methods.
 				formData := "client_id=fallback_client&client_secret=fallback_secret"
 				ctx.Request.SetBodyString(formData)
 				ctx.Request.Header.SetContentType("application/x-www-form-urlencoded")
 			},
-			expectedResult: &oauth2.Oauth2ClientAuthentication{
-				ClientID:     "fallback_client",
-				ClientSecret: "fallback_secret",
-			},
-			description: "Should fall back to form body when Authorization header doesn't have Basic prefix",
+			expectedResult: &oauth2.Oauth2ClientAuthentication{},
+			description:    "Reject conflicting authentication methods",
 		},
 		{
 			name: "Empty Authorization Header",

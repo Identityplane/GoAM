@@ -43,7 +43,7 @@ Supported Login Features:
 - Remember this device
 - Email
 - GitHub Login
-- OIDC Federated Login
+- [OIDC Federated Login](docs/nodes/oidc.md)
 - Multiple Login Options on 1 page
 - WebAuthN (Passkeys)
 - Password
@@ -211,10 +211,8 @@ nodes:
 
 ## OIDC Conformance
 
-We are using the OIDC conformance test suite to validate spec conformance. The test logs can be found at: `test/oidc-conformance/logs` 
-
-
-![Conformance Log](test/oidc-conformance/logs/Screenshot.png)
+See [running the Basic OP and RP suites on OrbStack](conformance/README.md)
+and the [archived suite reports](conformance/reports/).
 
 ## Contact
 

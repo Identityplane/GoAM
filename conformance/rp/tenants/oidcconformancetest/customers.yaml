@@ -1,0 +1,8 @@
+realm: customers
+realm_name: GoAM Basic RP
+base_url: https://rp.goam.localhost:8443/oidcconformancetest/customers
+flows:
+  basic-rp:
+    route: /basic-rp
+    active: true
+    definition_location: basic-rp.yaml

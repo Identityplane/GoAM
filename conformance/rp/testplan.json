@@ -1,0 +1,9 @@
+{
+    "alias": "goam-rp",
+    "description": "GoAM Basic RP on OrbStack",
+    "client": {
+        "client_id": "goam-basic-rp",
+        "client_secret": "goam-basic-rp-local-test-only-0001",
+        "redirect_uri": "https://rp.goam.localhost:8443/oidcconformancetest/customers/authui/basic-rp/callback"
+    }
+}

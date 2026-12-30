@@ -2,8 +2,11 @@ package service
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Identityplane/GoAM/pkg/model"
 	services_interface "github.com/Identityplane/GoAM/pkg/services"
@@ -45,6 +48,17 @@ func (s *UserClaimsService) GetUserClaims(user model.User, scope string, oauth2S
 		setProfileClaimsForUser(user, claims)
 	}
 
+	if slices.Contains(scopes, "phone") {
+		if phone, _, err := model.GetAttribute[model.PhoneAttributeValue](&user, model.AttributeTypePhone); err == nil && phone != nil && phone.Phone != "" {
+			claims["phone_number"] = phone.Phone
+			claims["phone_number_verified"] = phone.Verified
+		}
+	}
+	if slices.Contains(scopes, "address") {
+		if addr, _, err := model.GetAttribute[model.AddressAttributeValue](&user, model.AttributeTypeAddress); err == nil && addr != nil {
+			claims["address"] = addr
+		}
+	}
 	return claims, nil
 }
 
@@ -102,7 +116,11 @@ func setProfileClaimsForUser(user model.User, claims map[string]interface{}) {
 			claims["picture"] = profile.Picture
 		}
 		if profile.UpdatedAt != "" {
-			claims["updated_at"] = profile.UpdatedAt
+			if stamp, err := time.Parse(time.RFC3339, profile.UpdatedAt); err == nil {
+				claims["updated_at"] = stamp.Unix()
+			} else if unix, err := strconv.ParseInt(profile.UpdatedAt, 10, 64); err == nil {
+				claims["updated_at"] = unix
+			}
 		}
 		if profile.Name != "" {
 			claims["name"] = profile.Name
@@ -114,4 +132,33 @@ func setProfileClaimsForUser(user model.User, claims map[string]interface{}) {
 			claims["family_name"] = profile.FamilyName
 		}
 	}
+}
+
+func claimMatches(req *model.ClaimRequest, value any) bool {
+	if req == nil {
+		return true
+	}
+	if req.Value != nil {
+		return reflect.DeepEqual(req.Value, value)
+	}
+	if req.Values != nil {
+		return slices.ContainsFunc(req.Values, func(v any) bool { return reflect.DeepEqual(v, value) })
+	}
+	return true
+}
+
+// Release each requested claim only to its intended destination. A claims request
+// cannot grant itself a scope or bypass a client's consent policy.
+func selectClaims(requested map[string]*model.ClaimRequest, granted, available map[string]any, app *model.Application) map[string]any {
+	result := map[string]any{}
+	for name, req := range requested {
+		value, ok := granted[name]
+		if !ok && !app.ConsentRequired && app.Settings != nil && app.Settings.OAuth2Settings != nil && slices.Contains(app.Settings.OAuth2Settings.AllowedClaims, name) {
+			value, ok = available[name]
+		}
+		if ok && claimMatches(req, value) {
+			result[name] = value
+		}
+	}
+	return result
 }
