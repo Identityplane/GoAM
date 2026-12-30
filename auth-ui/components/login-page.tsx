@@ -180,7 +180,14 @@ export default function LoginPage(): React.ReactElement | null {
           }, isDebug);
 
           if (flowResponse.error) {
-            setError(flowResponse.error.error_description);
+            if (flowResponse.error.error === 'INVALID_IDS') {
+              setSessionId(null);
+              setFormData({ email: '', password: '', otp: '' });
+              setPrompts({});
+              setError('Your session is no longer active. Restart the flow to continue.');
+            } else {
+              setError(flowResponse.error.error_description);
+            }
             setCurrentStep('error');
             setExecutionId(flowResponse.executionId || null);
             setDebugData(flowResponse.debug || null);
