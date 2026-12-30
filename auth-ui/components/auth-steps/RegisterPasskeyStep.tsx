@@ -42,7 +42,9 @@ function serializeCredential(cred: PublicKeyCredential) {
   return json;
 }
 
-export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentColor, prompts, error: apiError }: AuthStepProps) {
+export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentColor, prompts, currentNodeType, error: apiError }: AuthStepProps) {
+  const onboarding = currentNodeType === 'onboardingWithPasskey';
+  const [email, setEmail] = useState('');
   const [status, setStatus] = useState<'idle' | 'prompting' | 'processing' | 'success' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -64,6 +66,11 @@ export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentC
 
       // Transform options for navigator.credentials.create
       const publicKey = options.publicKey;
+      if (onboarding) {
+        publicKey.user.name = email.trim();
+        publicKey.user.displayName = email.trim();
+        publicKey.authenticatorSelection = { ...publicKey.authenticatorSelection, residentKey: 'required', requireResidentKey: true };
+      }
       publicKey.challenge = base64urlToBuffer(publicKey.challenge);
       publicKey.user.id = base64urlToBuffer(publicKey.user.id);
 
@@ -84,6 +91,7 @@ export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentC
       const serialized = serializeCredential(credential);
       
       onContinue({
+        ...(onboarding ? { email: email.trim(), option: 'passkey' } : {}),
         passkeysFinishRegistrationJson: JSON.stringify(serialized)
       });
       
@@ -141,9 +149,10 @@ export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentC
       </div>
 
       <div className="space-y-4">
+        {onboarding && <label>Email address<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} className="block w-full rounded border p-2" /></label>}
         <Button
           onClick={handleRegister}
-          disabled={status === 'prompting' || status === 'processing' || status === 'success' || apiLoading}
+          disabled={(onboarding && !email.trim()) || status === 'prompting' || status === 'processing' || status === 'success' || apiLoading}
           className="w-full h-12 text-lg font-medium shadow-sm transition-all active:scale-[0.98]"
           style={{ backgroundColor: accentColor }}
         >
@@ -165,7 +174,7 @@ export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentC
           </p>
         )}
 
-        <div className="flex flex-col gap-2">
+        {!onboarding && <div className="flex flex-col gap-2">
           <Button
             variant="ghost"
             onClick={() => onContinue({}, 'skip')}
@@ -174,7 +183,7 @@ export function RegisterPasskeyStep({ isLoading: apiLoading, onContinue, accentC
           >
             Skip for now
           </Button>
-        </div>
+        </div>}
       </div>
 
       <div className="pt-4 border-t border-muted text-[10px] text-center text-muted-foreground uppercase tracking-widest font-semibold">

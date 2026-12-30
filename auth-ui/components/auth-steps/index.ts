@@ -43,6 +43,7 @@ export const StepRegistry: Record<AuthStep, React.ComponentType<AuthStepProps>> 
   'verifyYubikeyOtp': VerifyYubikeyOTPStep,
   'askUserID': AskUserIDStep,
   'registerPasskey': RegisterPasskeyStep,
+  'onboardingWithPasskey': RegisterPasskeyStep,
   'listAvailableUsers': ListAvailableUsersStep,
   'githubLogin': ExternalRedirectStep,
   'genericOIDCLogin': ExternalRedirectStep,

@@ -1,0 +1,25 @@
+description: Register a new customer with a passkey
+start: init
+nodes:
+  init:
+    name: init
+    use: init
+    next:
+      start: enroll
+  enroll:
+    name: enroll
+    use: onboardingWithPasskey
+    custom_config:
+      createUser: "true"
+    next:
+      success: registered
+      existing: failed
+      failure: failed
+  registered:
+    name: registered
+    use: successResult
+    next: {}
+  failed:
+    name: failed
+    use: failureResult
+    next: {}
