@@ -9,6 +9,7 @@ import (
 	"github.com/Identityplane/GoAM/pkg/model"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -30,6 +31,11 @@ func NewPostgresClientSessionDB(db *pgxpool.Pool) (db.ClientSessionDB, error) {
 }
 
 func (s *PostgresClientSessionDB) CreateClientSession(ctx context.Context, tenant, realm string, session *model.ClientSession) error {
+	return insertClientSession(ctx, s.db, tenant, realm, session)
+}
+func insertClientSession(ctx context.Context, executor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, tenant, realm string, session *model.ClientSession) error {
 	// Ensure realm and tenant are matching
 	if session.Tenant != tenant || session.Realm != realm {
 		return fmt.Errorf("tenant and realm do not match")
@@ -49,11 +55,11 @@ func (s *PostgresClientSessionDB) CreateClientSession(ctx context.Context, tenan
 		INSERT INTO client_sessions (
 			tenant, realm, client_session_id, client_id, grant_type,
 			access_token_hash, refresh_token_hash, auth_code_hash,
-			user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims, grant_hash
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,$17)
 	`
 
-	_, err := s.db.Exec(ctx, query,
+	_, err := executor.Exec(ctx, query,
 		session.Tenant,
 		session.Realm,
 		session.ClientSessionID,
@@ -69,7 +75,7 @@ func (s *PostgresClientSessionDB) CreateClientSession(ctx context.Context, tenan
 		session.CodeChallengeMethod,
 		session.Created,
 		session.Expire,
-		claimsJSONB,
+		claimsJSONB, session.GrantHash,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create client session: %w", err)
@@ -176,7 +182,7 @@ func (s *PostgresClientSessionDB) GetClientSessionByRefreshToken(ctx context.Con
 	query := `
 		SELECT tenant, realm, client_session_id, client_id, grant_type,
 		       access_token_hash, refresh_token_hash, auth_code_hash,
-		       user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims
+		       user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims, grant_hash
 		FROM client_sessions
 		WHERE tenant = $1 AND realm = $2 AND refresh_token_hash = $3
 	`
@@ -199,7 +205,7 @@ func (s *PostgresClientSessionDB) GetClientSessionByRefreshToken(ctx context.Con
 		&session.CodeChallengeMethod,
 		&session.Created,
 		&session.Expire,
-		&claimsJSONB,
+		&claimsJSONB, &session.GrantHash,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -469,4 +475,49 @@ func (s *PostgresClientSessionDB) DeleteExpiredClientSessions(ctx context.Contex
 	}
 
 	return nil
+}
+
+func (s *PostgresClientSessionDB) ExchangeGrant(ctx context.Context, source *model.ClientSession, tokens ...*model.ClientSession) (bool, error) {
+	grant := source.GrantHash
+	if source.AuthCodeHash != "" {
+		grant = source.AuthCodeHash
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	// Serialize rotation and replay of the same grant across replicas.
+	if grant != "" {
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", grant); err != nil {
+			return false, err
+		}
+	}
+
+	query, hash := "DELETE FROM client_sessions WHERE tenant = $1 AND realm = $2 AND client_id = $3 AND refresh_token_hash = $4", source.RefreshTokenHash
+	if source.AuthCodeHash != "" {
+		query, hash = "DELETE FROM client_sessions WHERE tenant = $1 AND realm = $2 AND client_id = $3 AND auth_code_hash = $4", source.AuthCodeHash
+	}
+	if hash == "" {
+		return false, fmt.Errorf("missing grant credential")
+	}
+	result, err := tx.Exec(ctx, query, source.Tenant, source.Realm, source.ClientID, hash)
+	if err != nil {
+		return false, err
+	}
+	n := result.RowsAffected()
+	if n == 0 && source.AuthCodeHash != "" {
+		if _, err = tx.Exec(ctx, "DELETE FROM client_sessions WHERE tenant = $1 AND realm = $2 AND client_id = $3 AND grant_hash = $4 AND grant_hash <> ''", source.Tenant, source.Realm, source.ClientID, grant); err != nil {
+			return false, err
+		}
+	}
+	if n == 1 {
+		for _, token := range tokens {
+			token.GrantHash = grant
+			if err = insertClientSession(ctx, tx, source.Tenant, source.Realm, token); err != nil {
+				return false, err
+			}
+		}
+	}
+	return n == 1, tx.Commit(ctx)
 }

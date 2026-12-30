@@ -121,7 +121,7 @@ func RunIsKnownDeviceNode(state *model.AuthenticationSession, node *model.GraphN
 	if state.Oauth2SessionInformation != nil && state.Oauth2SessionInformation.AuthorizeRequest != nil {
 
 		// If oidc has promot=login we return that oidc requires a login
-		if state.Oauth2SessionInformation.AuthorizeRequest.Prompt == "login" {
+		if state.Oauth2SessionInformation.AuthorizeRequest.HasPrompt("login") {
 
 			return model.NewNodeResultWithCondition(CONDITION_OIDC_REQUIRES_LOGIN)
 		}

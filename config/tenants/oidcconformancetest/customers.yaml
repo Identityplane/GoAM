@@ -35,6 +35,7 @@ applications:
     id_token_lifetime: 3600
     settings:
       oauth2_settings:
+        allowed_claims: ["name"]
         compatibility_redirect_uri_prefix_check: false
         load_user_from_login_session: true # Enables loading the user from the login session instead of the database
         show_error_page_instead_of_redirect: false # If true the error page will be shown instead of the redirect to the client application
@@ -53,6 +54,7 @@ applications:
       - email
     allowed_grants:
       - authorization_code
+      - authorization_code_pkce
     redirect_uris:
       - http://localhost:8081/acme/customers/authui/oidc-federation/callback
     allowed_authentication_flows:

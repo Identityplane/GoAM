@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
@@ -41,31 +43,30 @@ func (s *OAuth2Service) ValidateOAuth2AuthorizationRequest(oauth2request *model.
 		return oauth2error
 	}
 
-	// Check which flow is requested, we differenciate between authorization_code and authorization_code_pkce, and client_credentials
-	// If we have a code challenge and grant type code it is a pkce flow
-	var oauth2_flow oauth2.OAuth2GrantType = oauth2.Oauth2_InvalidFlow
-	if oauth2request.CodeChallenge != "" && oauth2request.ResponseType == "code" {
-		oauth2_flow = oauth2.Oauth2_AuthorizationCodePKCE
-	} else if oauth2request.ResponseType == "code" {
-		oauth2_flow = oauth2.Oauth2_AuthorizationCode
-	} else {
-		// Return invalid flow
-		return oauth2.NewOAuth2Error(oauth2.ErrorUnsupportedResponseType, "Unsupported response type, authroization endpoint only supports code grant")
+	if oauth2request.ResponseType == "" {
+		return NewOAuth2Error(oauth2.ErrorInvalidRequest, "Missing response_type")
 	}
-
-	// Check if the grant type is allowed
-	if !slices.Contains(application.AllowedGrants, string(oauth2_flow)) {
-		return oauth2.NewOAuth2Error(oauth2.ErrorUnauthorizedClient, "Grant type not allowed")
+	if len(oauth2request.Scope) == 0 {
+		return NewOAuth2Error(oauth2.ErrorInvalidScope, "Missing scope")
 	}
-
-	// if the application is public is must have a code_challenge and code_challenge_method for the pkce flow
-	if !application.Confidential && (oauth2request.CodeChallenge == "" || oauth2request.CodeChallengeMethod == "") {
-		return oauth2.NewOAuth2Error(oauth2.ErrorInvalidRequest, "Code challenge and code challenge method are required for public applications")
+	if oauth2request.HasPrompt("none") && len(strings.Fields(oauth2request.Prompt)) != 1 {
+		return NewOAuth2Error(oauth2.ErrorInvalidRequest, "prompt none must appear alone")
 	}
-
-	// if the application is public the code challenge must be S256
-	if !application.Confidential && oauth2request.CodeChallengeMethod != "S256" {
-		return oauth2.NewOAuth2Error(oauth2.ErrorInvalidRequest, "Only CodeChallengeMethod S256 is supported")
+	if oauth2request.ResponseType != "code" {
+		return NewOAuth2Error(oauth2.ErrorUnsupportedResponseType, "Only code is supported")
+	}
+	pkce := oauth2request.CodeChallenge != ""
+	if pkce || oauth2request.CodeChallengeMethod != "" {
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(oauth2request.CodeChallenge)
+		if oauth2request.CodeChallengeMethod != "S256" || err != nil || len(raw) != 32 || len(oauth2request.CodeChallenge) != 43 {
+			return NewOAuth2Error(oauth2.ErrorInvalidRequest, "Expected S256 code challenge")
+		}
+	} else if !application.Confidential {
+		return NewOAuth2Error(oauth2.ErrorInvalidRequest, "PKCE is required for public clients")
+	}
+	// A PKCE-only registration must never fall back to a plain code flow.
+	if !slices.Contains(application.AllowedGrants, string(oauth2.Oauth2_AuthorizationCode)) && !(pkce && slices.Contains(application.AllowedGrants, string(oauth2.Oauth2_AuthorizationCodePKCE))) {
+		return NewOAuth2Error(oauth2.ErrorUnauthorizedClient, "Grant type not allowed")
 	}
 
 	// Check if all requested scopes are allowed for each request scope
@@ -73,11 +74,6 @@ func (s *OAuth2Service) ValidateOAuth2AuthorizationRequest(oauth2request *model.
 		if !slices.Contains(application.AllowedScopes, scope) {
 			return oauth2.NewOAuth2Error(oauth2.ErrorInvalidScope, "Invalid scope "+scope)
 		}
-	}
-
-	// If CodeChallengeMethod is provided it must be S256
-	if oauth2request.CodeChallengeMethod != "" && oauth2request.CodeChallengeMethod != "S256" {
-		return oauth2.NewOAuth2Error(oauth2.ErrorInvalidRequest, "Code challenge method must be S256")
 	}
 
 	// If there is no allowed authentication flow we fail with a server error
@@ -138,12 +134,28 @@ func (s *OAuth2Service) FinishOauth2AuthorizationEndpoint(session *model.Authent
 		return nil, oauth2.NewOAuth2Error(oauth2.ErrorServerError, "Internal server error. Could not get user claims")
 	}
 
-	// Get the realm
-	loadedRealm, ok := GetServices().RealmService.GetRealm(tenant, realm)
-	if !ok {
-		return nil, oauth2.NewOAuth2Error(oauth2.ErrorServerError, "Internal server error. Could not get realm")
+	oidcSession := session.Oauth2SessionInformation
+	if req := oidcSession.AuthorizeRequest.Claims; req != nil && slices.Contains(scope, "openid") {
+		app, ok := GetServices().ApplicationService.GetApplication(tenant, realm, oidcSession.AuthorizeRequest.ClientID)
+		if !ok {
+			return nil, NewOAuth2Error(oauth2.ErrorUnauthorizedClient, "Unknown client")
+		}
+		available, err := GetServices().UserClaimsService.GetUserClaims(*session.User, strings.Join(app.AllowedScopes, " "), oidcSession)
+		if err != nil {
+			return nil, NewOAuth2Error(oauth2.ErrorServerError, "Unable to load claims")
+		}
+		oidcSession.IDTokenClaims = selectClaims(req.IDToken, userClaims, available, app)
+		maps.Copy(userClaims, selectClaims(req.UserInfo, userClaims, available, app))
+		if acr := req.IDToken["acr"]; acr != nil && acr.Essential {
+			actual := oidcSession.Acr
+			if session.Result.AuthLevel != "" {
+				actual = string(session.Result.AuthLevel)
+			}
+			if actual == "" || !claimMatches(acr, actual) {
+				return nil, NewOAuth2Error(oauth2.ErrorAccessDenied, "Requested authentication context unavailable")
+			}
+		}
 	}
-
 	// Create the client session
 	authCode, _, err := GetServices().SessionsService.CreateAuthCodeSession(
 		context.Background(),
@@ -166,7 +178,7 @@ func (s *OAuth2Service) FinishOauth2AuthorizationEndpoint(session *model.Authent
 	response := oauth2.AuthorizationResponse{
 		Code:  authCode,
 		State: session.Oauth2SessionInformation.AuthorizeRequest.State,
-		Iss:   loadedRealm.Config.BaseUrl,
+		Iss:   session.Oauth2SessionInformation.AuthorizeRequest.Issuer,
 	}
 
 	return &response, nil
@@ -174,10 +186,13 @@ func (s *OAuth2Service) FinishOauth2AuthorizationEndpoint(session *model.Authent
 
 func (s *OAuth2Service) ProcessTokenRequest(tenant, realm string, tokenRequest *oauth2.Oauth2TokenRequest, clientAuthentication *oauth2.Oauth2ClientAuthentication) (*oauth2.Oauth2TokenResponse, *oauth2.OAuth2Error) {
 
+	if tokenRequest.ClientID != clientAuthentication.ClientID {
+		return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Client ID mismatch")
+	}
 	// First we need to validate the client authentication if the client is confidential
 	application, ok := GetServices().ApplicationService.GetApplication(tenant, realm, tokenRequest.ClientID)
 	if !ok {
-		return nil, NewOAuth2Error(oauth2.ErrorUnauthorizedClient, "Invalid client ID")
+		return nil, NewOAuth2Error(oauth2.ErrorInvalidClient, "Invalid client authentication")
 	}
 
 	if application.Confidential {
@@ -188,15 +203,25 @@ func (s *OAuth2Service) ProcessTokenRequest(tenant, realm string, tokenRequest *
 		}
 
 		if !valid {
-			return nil, NewOAuth2Error(oauth2.ErrorUnauthorizedClient, "Invalid client authentication")
+			return nil, NewOAuth2Error(oauth2.ErrorInvalidClient, "Invalid client authentication")
 		}
 	}
 
-	// Ensure that client_id in token request and clientAuthentication are the same
-	if tokenRequest.ClientID != clientAuthentication.ClientID {
-		return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Client ID mismatch")
+	switch tokenRequest.GrantType {
+	case "":
+		return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Missing grant_type")
+	case "authorization_code":
+		if tokenRequest.Code == "" {
+			return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Missing code")
+		}
+	case "refresh_token":
+		if tokenRequest.RefreshToken == "" {
+			return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Missing refresh_token")
+		}
+	case "client_credentials":
+	default:
+		return nil, NewOAuth2Error(oauth2.ErrorUnsupportedGrantType, "Unsupported grant type")
 	}
-
 	// Ensure that the grant_type is allowed for the application, we check this already in the validateOAuth2AuthorizationRequest
 	// but for the token request or refresh token we need to check if again
 
@@ -231,7 +256,7 @@ func (s *OAuth2Service) processTokenRequestForClientCredentialsGrant(tenant stri
 	}
 
 	// Ensure that the scope is allowed for the application
-	scopes := strings.Split(tokenRequest.Scope, " ")
+	scopes := strings.Fields(tokenRequest.Scope)
 	for _, scope := range scopes {
 		if !slices.Contains(application.AllowedScopes, scope) {
 			return nil, NewOAuth2Error(oauth2.ErrorInvalidScope, "Invalid scope "+scope)
@@ -266,123 +291,88 @@ func (s *OAuth2Service) generateTokenResponseForClientCredentialsGrant(applicati
 
 func (s *OAuth2Service) processTokenRequestForRefreshTokenGrant(tenant string, realm string, tokenRequest *oauth2.Oauth2TokenRequest, clientAuthentication *oauth2.Oauth2ClientAuthentication, application *model.Application) (*oauth2.Oauth2TokenResponse, *oauth2.OAuth2Error) {
 
-	// Load the refresh token session
-	session, err := GetServices().SessionsService.LoadAndDeleteRefreshTokenSession(context.Background(), tenant, realm, tokenRequest.RefreshToken)
+	session, err := GetServices().SessionsService.LoadGrant(context.Background(), tenant, realm, tokenRequest.ClientID, tokenRequest.RefreshToken, true)
 	if err != nil {
-		return nil, NewOAuth2Error(oauth2.ErrorAccessDenied, "Invalid refresh token")
+		return nil, NewOAuth2Error(oauth2.ErrorServerError, "Unable to read grant")
 	}
-
-	// Check if the session is valid
 	if session == nil {
-		return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Invalid refresh token")
-	}
-
-	// Check if the token request is from the same client as the client session
-	if session.ClientID != tokenRequest.ClientID {
 		return nil, NewOAuth2Error(oauth2.ErrorInvalidGrant, "Invalid refresh token")
 	}
-
-	// Issue new access token and new refresh token
-	tokenResponse, err := s.generateTokenResponse(session, nil, application, oauth2.Oauth2_RefreshToken)
-	if err != nil {
-		return nil, NewOAuth2Error(oauth2.ErrorServerError, "Internal server error. Could not generate token response")
-	}
-
-	return tokenResponse, nil
+	return s.generateTokenResponse(session, nil, application)
 }
 
-func (s *OAuth2Service) processTokenRequestForAuthorizationCodeGrant(tenant string, realm string, tokenRequest *oauth2.Oauth2TokenRequest, clientAuthentication *oauth2.Oauth2ClientAuthentication, application *model.Application) (*oauth2.Oauth2TokenResponse, *oauth2.OAuth2Error) {
-	session, loginSession, err := GetServices().SessionsService.LoadAndDeleteAuthCodeSession(context.Background(), tenant, realm, tokenRequest.Code)
+func (s *OAuth2Service) processTokenRequestForAuthorizationCodeGrant(tenant, realm string, req *oauth2.Oauth2TokenRequest, client *oauth2.Oauth2ClientAuthentication, app *model.Application) (*oauth2.Oauth2TokenResponse, *oauth2.OAuth2Error) {
+	session, err := GetServices().SessionsService.LoadGrant(context.Background(), tenant, realm, client.ClientID, req.Code, false)
 	if err != nil {
-		return nil, NewOAuth2Error(oauth2.ErrorInvalidGrant, "Invalid authorization code")
+		return nil, NewOAuth2Error(oauth2.ErrorServerError, "Unable to read grant")
 	}
-
-	// Check if the session is valid
 	if session == nil {
 		return nil, NewOAuth2Error(oauth2.ErrorInvalidGrant, "Invalid authorization code")
 	}
-
-	if loginSession == nil {
-		return nil, NewOAuth2Error(oauth2.ErrorServerError, "Internal server error. Could not load login session")
+	var login model.AuthenticationSession
+	if err = json.Unmarshal([]byte(session.LoginSessionJson), &login); err != nil || login.Oauth2SessionInformation == nil || login.Oauth2SessionInformation.AuthorizeRequest == nil {
+		return nil, NewOAuth2Error(oauth2.ErrorInvalidGrant, "Invalid authorization session")
 	}
-
-	if tenant != session.Tenant || realm != session.Realm || clientAuthentication.ClientID != session.ClientID {
-		return nil, NewOAuth2Error(oauth2.ErrorInvalidGrant, "Invalid authorization code")
+	if err := validateCodeBinding(req, session, login.Oauth2SessionInformation.AuthorizeRequest, app.Confidential); err != nil {
+		return nil, err
 	}
-
-	if !application.Confidential {
-
-		// Else if the client is public we need to check if the code verifier is correct
-		if tokenRequest.CodeVerifier == "" {
-			return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Code verifier is required for public clients")
-		}
-
-		// Check if the code verifier is correct
-		valid, err := oauth2.VerifyCodeChallenge(tokenRequest.CodeVerifier, session.CodeChallenge)
-		if err != nil {
-			return nil, NewOAuth2Error(oauth2.ErrorServerError, "Internal server error. Could not verify code verifier")
-		}
-
-		if !valid {
-			return nil, NewOAuth2Error(oauth2.ErrorInvalidRequest, "Invalid code verifier")
-		}
-	}
-
-	tokenResponse, err := s.generateTokenResponse(session, loginSession, application, oauth2.Oauth2_AuthorizationCode)
-	if err != nil {
-		return nil, NewOAuth2Error(oauth2.ErrorServerError, "Internal server error. Could not generate token response")
-	}
-
-	return tokenResponse, nil
+	return s.generateTokenResponse(session, &login, app)
 }
 
-func (s *OAuth2Service) generateTokenResponse(session *model.ClientSession, loginSession *model.AuthenticationSession, application *model.Application, grantType oauth2.OAuth2GrantType) (*oauth2.Oauth2TokenResponse, error) {
+func validateCodeBinding(req *oauth2.Oauth2TokenRequest, session *model.ClientSession, original *model.AuthorizeRequest, confidential bool) *oauth2.OAuth2Error {
+	if original.RedirectURI != "" && req.RedirectURI == "" {
+		return NewOAuth2Error(oauth2.ErrorInvalidRequest, "Missing redirect_uri")
+	}
+	if req.RedirectURI != original.RedirectURI {
+		return NewOAuth2Error(oauth2.ErrorInvalidGrant, "Redirect URI mismatch")
+	}
+	if session.CodeChallenge != "" {
+		valid, err := oauth2.VerifyCodeChallenge(req.CodeVerifier, session.CodeChallenge)
+		if session.CodeChallengeMethod != "S256" || err != nil || !valid {
+			return NewOAuth2Error(oauth2.ErrorInvalidGrant, "Invalid code verifier")
+		}
+	} else if !confidential || req.CodeVerifier != "" {
+		return NewOAuth2Error(oauth2.ErrorInvalidGrant, "Missing code challenge")
+	}
+	return nil
+}
 
-	// first we generate the access token
-	accessToken, expiresIn, scopes, tokenType, err := s.generateAccessToken(session, loginSession, application, session.Claims)
-
+func (s *OAuth2Service) generateTokenResponse(source *model.ClientSession, login *model.AuthenticationSession, app *model.Application) (*oauth2.Oauth2TokenResponse, *oauth2.OAuth2Error) {
+	result := &oauth2.Oauth2TokenResponse{TokenType: "Bearer", Scope: source.Scope, ExpiresIn: app.AccessTokenLifetime}
+	if login != nil && slices.Contains(strings.Fields(source.Scope), "openid") {
+		id, err := s.generateIdToken(source, login, app, source.Claims)
+		if err != nil {
+			return nil, NewOAuth2Error(oauth2.ErrorServerError, "Unable to issue ID token")
+		}
+		result.IDToken = id
+	}
+	now := time.Now()
+	newToken := func(lifetime int) *model.ClientSession {
+		return &model.ClientSession{Tenant: source.Tenant, Realm: source.Realm, ClientSessionID: lib.GenerateSecureSessionID(), ClientID: source.ClientID,
+			UserID: source.UserID, GrantType: source.GrantType, Scope: source.Scope, Claims: source.Claims, Created: now, Expire: now.Add(time.Duration(lifetime) * time.Second)}
+	}
+	access := newToken(result.ExpiresIn)
+	result.AccessToken = lib.GenerateSecureSessionID()
+	access.AccessTokenHash = lib.HashString(result.AccessToken)
+	tokens := []*model.ClientSession{access}
+	if slices.Contains(app.AllowedGrants, string(oauth2.Oauth2_RefreshToken)) {
+		lifetime := app.RefreshTokenLifetime
+		if lifetime == 0 {
+			lifetime = 60 * 60 * 24 * 365 * 100
+		}
+		refresh := newToken(lifetime)
+		result.RefreshToken = lib.GenerateSecureSessionID()
+		refresh.RefreshTokenHash = lib.HashString(result.RefreshToken)
+		tokens = append(tokens, refresh)
+	}
+	ok, err := GetServices().SessionsService.ExchangeGrant(context.Background(), source, tokens...)
 	if err != nil {
-		return nil, fmt.Errorf("internal server error. Could not generate access token: %w", err)
+		return nil, NewOAuth2Error(oauth2.ErrorServerError, "Unable to issue tokens")
 	}
-
-	// if the appliaction as refresh_token grant enabled we need to generate a refresh token
-	var refreshToken string
-	if slices.Contains(application.AllowedGrants, string(oauth2.Oauth2_RefreshToken)) {
-		refreshToken, err = s.generateRefreshToken(session, loginSession, application, session.Claims)
-		if err != nil {
-			return nil, fmt.Errorf("internal server error. Could not generate refresh token: %w", err)
-		}
+	if !ok {
+		return nil, NewOAuth2Error(oauth2.ErrorInvalidGrant, "Grant already used")
 	}
-
-	// If this is a oidc flow we need to generate an id token by checking the scopes from the session
-	// Only during the authorization code flow we need to generate an id token
-	var idToken string
-	if slices.Contains(application.AllowedScopes, "openid") && grantType == oauth2.Oauth2_AuthorizationCode {
-
-		// Check that the login session is not nil
-		if loginSession == nil {
-			return nil, fmt.Errorf("internal server error. Login session is nil but an id token is generated")
-		}
-
-		var err error
-		idToken, err = s.generateIdToken(session, loginSession, application, session.Claims)
-		if err != nil {
-			// Log the error but continue with the response
-			// The ID token will be empty in this case
-			fmt.Printf("Failed to generate ID token: %v\n", err)
-		}
-	}
-
-	tokenResponse := oauth2.Oauth2TokenResponse{
-		AccessToken:  accessToken,
-		IDToken:      idToken,
-		RefreshToken: refreshToken,
-		ExpiresIn:    expiresIn,
-		Scope:        scopes,
-		TokenType:    tokenType,
-	}
-
-	return &tokenResponse, nil
+	return result, nil
 }
 
 func (s *OAuth2Service) generateIdToken(session *model.ClientSession, loginSession *model.AuthenticationSession, application *model.Application, userClaims map[string]interface{}) (string, error) {
@@ -407,15 +397,8 @@ func (s *OAuth2Service) generateIdToken(session *model.ClientSession, loginSessi
 		otherClaims["acr"] = loginSession.Result.AuthLevel
 	}
 
-	jwtUserClaims := make(map[string]interface{})
-	// To be compliant with the oidc spec we only return the requested claims from the authorize request
-	// if the client does for example not request the email claim but the email scope they can still get it via the userinfo endpoint
-	// Only the sub and auth_time claim are always added to the token if they are present
-	for claim, value := range userClaims {
-		if slices.Contains(loginSession.Oauth2SessionInformation.AuthorizeRequest.Claims, string(claim)) {
-			jwtUserClaims[string(claim)] = value
-		}
-	}
+	jwtUserClaims := make(map[string]any)
+	maps.Copy(jwtUserClaims, loginSession.Oauth2SessionInformation.IDTokenClaims)
 	if userClaims["sub"] != nil {
 		jwtUserClaims["sub"] = userClaims["sub"]
 	}
@@ -430,7 +413,7 @@ func (s *OAuth2Service) generateIdToken(session *model.ClientSession, loginSessi
 	}
 
 	// Sign the token using the JWT service
-	token, err := GetServices().JWTService.SignJWT(session.Tenant, session.Realm, claims)
+	token, err := GetServices().JWTService.SignIDToken(session.Tenant, session.Realm, application.IdTokenAlgorithm, claims)
 	if err != nil {
 		return "", fmt.Errorf("internal server error. Could not sign token: %w", err)
 	}
@@ -438,28 +421,6 @@ func (s *OAuth2Service) generateIdToken(session *model.ClientSession, loginSessi
 	return token, nil
 }
 
-func (s *OAuth2Service) generateAccessToken(session *model.ClientSession, loginSession *model.AuthenticationSession, application *model.Application, userClaims map[string]interface{}) (string, int, string, string, error) {
-
-	// First we generate the access token
-	expiresIn := application.AccessTokenLifetime
-	scopes := session.Scope
-	tokenType := "Bearer"
-	tenant := session.Tenant
-	realm := session.Realm
-
-	scopesArray := strings.Split(scopes, " ")
-
-	// Then we store it into the client sessions database using the service
-	accessToken, _, err := GetServices().SessionsService.CreateAccessTokenSession(context.Background(), tenant, realm, session.ClientID, session.UserID, scopesArray, "authorization_code", expiresIn, userClaims)
-
-	if err != nil {
-		return "", 0, "", "", fmt.Errorf("internal server error. Could not create access token session: %w", err)
-	}
-
-	return accessToken, expiresIn, scopes, tokenType, nil
-}
-
-// Compared to the generateAccessToken this has no associated user, just an appliaction
 func (s *OAuth2Service) generateAccessTokenForClientCredentialsGrant(application *model.Application, scopes []string) (string, int, string, string, error) {
 
 	// First we generate the access token
@@ -479,30 +440,6 @@ func (s *OAuth2Service) generateAccessTokenForClientCredentialsGrant(application
 	}
 
 	return accessToken, expiresIn, scope, tokenType, nil
-}
-
-func (s *OAuth2Service) generateRefreshToken(session *model.ClientSession, loginSession *model.AuthenticationSession, application *model.Application, userClaims map[string]interface{}) (string, error) {
-
-	expiresIn := application.RefreshTokenLifetime
-
-	if expiresIn == 0 {
-		expiresIn = 60 * 60 * 24 * 365 * 100 // 100 years
-	}
-
-	scopes := session.Scope
-	tenant := session.Tenant
-	realm := session.Realm
-
-	scopesArray := strings.Split(scopes, " ")
-
-	// Create the refresh token
-	refreshToken, _, err := GetServices().SessionsService.CreateRefreshTokenSession(context.Background(), tenant, realm, session.ClientID, session.UserID, scopesArray, "authorization_code", expiresIn, userClaims)
-
-	if err != nil {
-		return "", fmt.Errorf("internal server error. Could not create refresh token session: %w", err)
-	}
-
-	return refreshToken, nil
 }
 
 func (s *OAuth2Service) GetOtherJwtClaims(tenant, realm, client_id string, oauth2Session *model.Oauth2Session) (map[string]interface{}, error) {
@@ -525,8 +462,15 @@ func (s *OAuth2Service) GetOtherJwtClaims(tenant, realm, client_id string, oauth
 	now := time.Now()
 
 	claims["iss"] = loadedRealm.Config.BaseUrl
+	if oauth2Session != nil && oauth2Session.AuthorizeRequest != nil && oauth2Session.AuthorizeRequest.Issuer != "" {
+		claims["iss"] = oauth2Session.AuthorizeRequest.Issuer
+	}
 	claims["aud"] = application.ClientId
-	claims["exp"] = now.Add(time.Duration(application.AccessTokenLifetime) * time.Second).Unix()
+	lifetime := application.IdTokenLifetime
+	if lifetime <= 0 {
+		lifetime = application.AccessTokenLifetime
+	}
+	claims["exp"] = now.Add(time.Duration(lifetime) * time.Second).Unix()
 	claims["iat"] = now.Unix()
 	claims["nbf"] = now.Unix()
 	claims["jti"] = lib.GenerateSecureSessionID()
@@ -608,15 +552,10 @@ func (s *OAuth2Service) IntrospectAccessToken(tenant, realm string, tokenIntrosp
 
 func (s *OAuth2Service) ValidateRedirectUri(oauth2request *model.AuthorizeRequest, application *model.Application) *oauth2.OAuth2Error {
 
-	// If the compatibility redirect uri prefix check is enabled we need to check if the redirect uri is a prefix of the allowed redirect uris
-	if application != nil && application.Settings != nil && application.Settings.OAuth2Settings != nil && application.Settings.OAuth2Settings.CompatibilityRedirectUriPrefixCheck {
-		for _, redirectUri := range application.RedirectUris {
-			if strings.HasPrefix(oauth2request.RedirectURI, redirectUri) {
-				return nil
-			}
-		}
+	// A registered prefix cannot authorize an arbitrary callback.
+	if oauth2request.RedirectURI == "" || strings.Contains(oauth2request.RedirectURI, "#") {
+		return NewOAuth2Error(oauth2.ErrorInvalidRequest, "Invalid redirect URI")
 	}
-
 	if !slices.Contains(application.RedirectUris, oauth2request.RedirectURI) {
 		return oauth2.NewOAuth2Error(oauth2.ErrorInvalidRequest, "Invalid redirect URI")
 	}

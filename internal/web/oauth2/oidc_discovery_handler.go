@@ -10,6 +10,10 @@ import (
 )
 
 type OpenIDConfiguration struct {
+	RequestURIParameterSupported           bool     `json:"request_uri_parameter_supported"`
+	ClaimsParameterSupported               bool     `json:"claims_parameter_supported"`
+	AuthorizationResponseIssuer            bool     `json:"authorization_response_iss_parameter_supported"`
+	CodeChallengeMethods                   []string `json:"code_challenge_methods_supported"`
 	Issuer                                 string   `json:"issuer"`
 	AuthorizationEndpoint                  string   `json:"authorization_endpoint"`
 	TokenEndpoint                          string   `json:"token_endpoint"`
@@ -66,6 +70,7 @@ func HandleOpenIDConfiguration(ctx *fasthttp.RequestCtx) {
 	}
 
 	config := OpenIDConfiguration{
+		ClaimsParameterSupported: true, AuthorizationResponseIssuer: true, CodeChallengeMethods: []string{"S256"},
 		Issuer:                                 baseURL,
 		AuthorizationEndpoint:                  baseURL + "/oauth2/authorize",
 		TokenEndpoint:                          baseURL + "/oauth2/token",
@@ -76,7 +81,7 @@ func HandleOpenIDConfiguration(ctx *fasthttp.RequestCtx) {
 		ResponseModesSupported:                 []string{"query"},
 		GrantTypesSupported:                    []string{"authorization_code", "refresh_token", "client_credentials"},
 		SubjectTypesSupported:                  []string{"public"},
-		IDTokenSigningAlgValuesSupported:       []string{"ES256"},
+		IDTokenSigningAlgValuesSupported:       []string{"RS256", "ES256"},
 		TokenEndpointAuthMethodsSupported:      []string{"client_secret_basic", "client_secret_post"},
 		ACRValuesSupported:                     acrValuesSupported,
 		RequestObjectSigningAlgValuesSupported: []string{},
@@ -88,10 +93,12 @@ func HandleOpenIDConfiguration(ctx *fasthttp.RequestCtx) {
 			"iat",
 			"auth_time",
 			"nonce",
-			"acr",
-			"amr"},
+			"acr"},
 	}
 
+	for _, mapping := range DefaultScopeMapping {
+		config.ClaimsSupported = append(config.ClaimsSupported, mapping.Claims...)
+	}
 	// Marshal the configuration to JSON
 	jsonData, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {

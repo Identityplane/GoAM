@@ -6,6 +6,30 @@ The local sites use a self-signed development certificate. The browser may
 warn on each hostname. Run one job at a time. Starting another module with
 the same alias interrupts the current test.
 
+## Reports from 30 December 2026
+
+All archived plans finished with zero failures. The PDFs retain the suite's warnings,
+manual review items and skips. Each PDF has a matching signed HTML index.
+
+| Suite | Passed | Warnings | Review | Skipped | Failed |
+|---|---:|---:|---:|---:|---:|
+| [Basic OpenID Provider](reports/basic-op-2026-12-30-R6lsdjhwigjNR.pdf) | 30 | 0 | 3 | 2 | 0 |
+| [Basic Relying Party](reports/basic-rp-2026-12-30-EcORl8c68UM9e.pdf) | 13 | 0 | 0 | 1 | 0 |
+| [Provider baseline](reports/basic-op-2026-12-30-hFztQFXP3fVOT.pdf) | 24 | 6 | 3 | 2 | 0 |
+| [Relying party baseline](reports/basic-rp-2026-12-30-9TaNBB5gEZ51Q.pdf) | 13 | 0 | 0 | 1 | 0 |
+
+The latest [OP plan](https://goam.localhost:8443/plan-detail.html?plan=R6lsdjhwigjNR)
+and [RP plan](https://goam.localhost:8443/plan-detail.html?plan=EcORl8c68UM9e)
+used API image `goiam:oidc-687e064-rev3`. The OP screenshots show the
+second prompt for `prompt=login` and `max_age=1` and the local error page
+for an unregistered redirect. Two optional request object cases were skipped.
+The RP rejected the unsigned ID token before UserInfo, producing one skip.
+All 14 callback decisions matched expectations.
+
+Each PDF is a Chromium print of the unmodified `index.html` from the suite's
+plan export. The detached signature covers that HTML file. The full ZIP
+contains credentials and tokens and stays outside the repository.
+
 ## Basic OpenID Provider
 
 GoAM issues tokens to the suite. If a GoAM login page asks for a user ID,
@@ -86,7 +110,7 @@ GOAM_RP_IMAGE=goiam:rp-local ./conformance/rp.sh
 
 ### Before ID token validation
 
-In [plan 2rMkJGlvrGvcY](reports/basic-rp-2026-12-30-2rMkJGlvrGvcY.pdf),
+In [the earlier OrbStack plan](https://goam.localhost:8443/plan-detail.html?plan=2rMkJGlvrGvcY),
 suite 5.3.6 reported eight passes, five failures and one skip. The GoAM
 API image was `goiam:oidc-b38d73c18e` and the Auth UI was `goiam-authui:4be1bd7`.
 
@@ -121,7 +145,9 @@ issuer so discovery and ID tokens agree, and migrates the two stock clients'
 legacy callback prefixes to the exact callback for the `goam-basic` alias.
 It disables prefix matching for both clients. Custom endpoints abort the
 transaction. These settings persist after the run. The issuer applies to
-all clients using this test realm.
+all clients using this test realm. The fixture also seeds the synthetic
+`goam-conformance` user's profile, email, phone and address, and preauthorizes
+the first client to request `name` individually without the `profile` scope.
 
 The runner starts a fresh browser context per module and keeps cookies across
 requests in the same module. When an OP module asks for evidence of a second login,

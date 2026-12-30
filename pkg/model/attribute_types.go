@@ -13,6 +13,7 @@ const (
 	AttributeTypeTelegram     = "identityplane:telegram"
 	AttributeTypePassword     = "identityplane:password"
 	AttributeTypeEmail        = "identityplane:email"
+	AttributeTypeAddress      = "identityplane:address"
 	AttributeTypePhone        = "identityplane:phone"
 	AttributeTypePasskey      = "identityplane:passkey"
 	AttributeTypeEntitlements = "identityplane:entitlements"
@@ -33,6 +34,7 @@ type AttributeValue interface {
 
 // Type aliases for backward compatibility - these point to the types in the attributes package
 type EmailAttributeValue = attributes.EmailAttributeValue
+type AddressAttributeValue = attributes.AddressAttributeValue
 type PhoneAttributeValue = attributes.PhoneAttributeValue
 type UsernameAttributeValue = attributes.UsernameAttributeValue
 type PasswordAttributeValue = attributes.PasswordAttributeValue
@@ -60,6 +62,11 @@ type attributeValueConverter func([]byte) (AttributeValue, error)
 var attributeValueConverters = map[string]attributeValueConverter{
 	AttributeTypeEmail: func(data []byte) (AttributeValue, error) {
 		var val EmailAttributeValue
+		err := json.Unmarshal(data, &val)
+		return &val, err
+	},
+	AttributeTypeAddress: func(data []byte) (AttributeValue, error) {
+		var val AddressAttributeValue
 		err := json.Unmarshal(data, &val)
 		return &val, err
 	},

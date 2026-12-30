@@ -17,6 +17,7 @@ import (
 	"github.com/Identityplane/GoAM/pkg/model"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 )
 
 type loginUsers struct {
@@ -84,6 +85,8 @@ func TestFederatedLogin(t *testing.T) {
 		{"wrong UserInfo subject", false},
 		{"missing UserInfo subject", false},
 		{"wrong state", false},
+		{"wrong response issuer", false},
+		{"missing response issuer", false},
 		{"empty state", false},
 		{"provider error", false},
 	} {
@@ -94,7 +97,7 @@ func TestFederatedLogin(t *testing.T) {
 			issuer := server.URL
 			mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 				json.NewEncoder(w).Encode(map[string]any{
-					"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+					"authorization_response_iss_parameter_supported": true, "issuer": issuer, "authorization_endpoint": issuer + "/authorize",
 					"token_endpoint": issuer + "/token", "userinfo_endpoint": issuer + "/userinfo",
 					"jwks_uri": issuer + "/keys", "id_token_signing_alg_values_supported": []string{"ES256", "none"},
 				})
@@ -110,7 +113,7 @@ func TestFederatedLogin(t *testing.T) {
 
 			cfg := map[string]string{
 				CONFIG_ISSUER: issuer, CONFIG_CLIENT_ID: "rp", CONFIG_CLIENT_SECRET: "test-only",
-				CONFIG_REDIRECT_URI: "https://rp.example/callback",
+				CONFIG_SCOPE: "email", CONFIG_REDIRECT_URI: "https://rp.example/callback",
 			}
 			node := &model.GraphNode{CustomConfig: cfg}
 			state := &model.AuthenticationSession{}
@@ -129,7 +132,9 @@ func TestFederatedLogin(t *testing.T) {
 			require.NotEmpty(t, query.Get("nonce"))
 			require.NotEqual(t, query.Get("state"), query.Get("nonce"))
 
-			callback := map[string]string{"code": "test-code", "state": query.Get("state")}
+			require.Equal(t, "openid email", query.Get("scope"))
+			require.Equal(t, "S256", query.Get("code_challenge_method"))
+			callback := map[string]string{"iss": issuer, "code": "test-code", "state": query.Get("state")}
 			now := time.Now().Unix()
 			claims := map[string]any{
 				"iss": issuer, "sub": "subject", "aud": "rp", "iat": now, "exp": now + 600, "nonce": query.Get("nonce"),
@@ -184,6 +189,10 @@ func TestFederatedLogin(t *testing.T) {
 				info["sub"] = "other"
 			case "missing UserInfo subject":
 				delete(info, "sub")
+			case "wrong response issuer":
+				callback["iss"] = "https://other.example"
+			case "missing response issuer":
+				delete(callback, "iss")
 			case "wrong state":
 				callback["state"] = "other"
 			case "empty state":
@@ -206,6 +215,9 @@ func TestFederatedLogin(t *testing.T) {
 			}
 			var exchanges, lookups atomic.Int32
 			mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+				if v := r.FormValue("code_verifier"); v == "" || oauth2.S256ChallengeFromVerifier(v) != query.Get("code_challenge") {
+					t.Error("invalid PKCE binding")
+				}
 				exchanges.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				json.NewEncoder(w).Encode(response)
@@ -227,7 +239,7 @@ func TestFederatedLogin(t *testing.T) {
 				require.Empty(t, users.lookup)
 				require.Nil(t, state.User)
 			}
-			if tc.name == "wrong state" || tc.name == "empty state" || tc.name == "provider error" {
+			if tc.name == "wrong response issuer" || tc.name == "missing response issuer" || tc.name == "wrong state" || tc.name == "empty state" || tc.name == "provider error" {
 				require.Zero(t, exchanges.Load())
 			} else {
 				require.EqualValues(t, 1, exchanges.Load())

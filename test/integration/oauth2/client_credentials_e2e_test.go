@@ -97,7 +97,7 @@ func TestOAuth2ClientCredentials_Failures(t *testing.T) {
 			Status(http.StatusBadRequest)
 
 		errorResp := resp.JSON().Object()
-		errorResp.HasValue("error", "unauthorized_client")
+		errorResp.HasValue("error", "invalid_client")
 		errorResp.HasValue("error_description", "Invalid client authentication")
 	})
 
@@ -112,8 +112,8 @@ func TestOAuth2ClientCredentials_Failures(t *testing.T) {
 			Status(http.StatusBadRequest)
 
 		errorResp := resp.JSON().Object()
-		errorResp.HasValue("error", "unauthorized_client")
-		errorResp.HasValue("error_description", "Invalid client ID")
+		errorResp.HasValue("error", "invalid_client")
+		errorResp.HasValue("error_description", "Invalid client authentication")
 	})
 
 	t.Run("Invalid Scope", func(t *testing.T) {

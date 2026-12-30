@@ -52,6 +52,7 @@ var GenericOIDCLoginNode = &model.NodeDefinition{
 	PossiblePrompts: map[string]string{
 		"__redirect": "The redirect url to the OIDC provider",
 		"code":       "The code from the OIDC provider",
+		"iss":        "Authorization response issuer",
 		"state":      "The state from the OIDC provider",
 	},
 	Run: RunGenericOIDCLoginNode,
@@ -70,7 +71,14 @@ func RunGenericOIDCLoginNode(state *model.AuthenticationSession, node *model.Gra
 	}
 
 	if len(input) == 0 {
-		return performOidcLogin(state, oauth2Config)
+		var metadata struct {
+			ResponseIssuer bool `json:"authorization_response_iss_parameter_supported"`
+		}
+		if err := provider.Claims(&metadata); err != nil {
+			return nil, fmt.Errorf("invalid issuer metadata")
+		}
+		required := metadata.ResponseIssuer || node.CustomConfig["require_response_issuer"] == "true"
+		return performOidcLogin(state, oauth2Config, issuer, required)
 	}
 
 	identity, err := finishOidcLogin(ctx, state, node, oauth2Config, provider, input, issuer)
@@ -81,16 +89,23 @@ func RunGenericOIDCLoginNode(state *model.AuthenticationSession, node *model.Gra
 	return initUserAndFinish(ctx, state, identity, services)
 }
 
-func performOidcLogin(state *model.AuthenticationSession, config *oauth2.Config) (*model.NodeResult, error) {
+func performOidcLogin(state *model.AuthenticationSession, config *oauth2.Config, issuer string, required bool) (*model.NodeResult, error) {
 	// Resuming the Auth UI can request the same prompt twice before the callback.
-	if state.Context["oidc_state"] == "" || state.Context["oidc_nonce"] == "" {
+	if state.Context["oidc_state"] == "" || state.Context["oidc_nonce"] == "" || state.Context["oidc_issuer"] != issuer || state.Context["oidc_client"] != config.ClientID || state.Context["oidc_redirect_url"] != config.RedirectURL {
+		state.Context["oidc_verifier"] = oauth2.GenerateVerifier()
+		state.Context["oidc_issuer"] = issuer
+		state.Context["oidc_client"] = config.ClientID
+		delete(state.Context, "oidc_require_iss")
 		state.Context["oidc_state"] = lib.GenerateSecureSessionID()
 		state.Context["oidc_nonce"] = lib.GenerateSecureSessionID()
 		state.Context["oidc_redirect_url"] = config.RedirectURL
 	}
+	if required {
+		state.Context["oidc_require_iss"] = "true"
+	}
 	delete(state.Context, "oidc_error")
 	return model.NewNodeResultWithPrompts(map[string]string{
-		"__redirect": config.AuthCodeURL(state.Context["oidc_state"], oidc.Nonce(state.Context["oidc_nonce"])),
+		"__redirect": config.AuthCodeURL(state.Context["oidc_state"], oidc.Nonce(state.Context["oidc_nonce"]), oauth2.S256ChallengeOption(state.Context["oidc_verifier"])),
 	})
 }
 
@@ -99,6 +114,14 @@ func finishOidcLogin(ctx context.Context, state *model.AuthenticationSession, no
 	expectedState := state.Context["oidc_state"]
 	nonce := state.Context["oidc_nonce"]
 	redirect := state.Context["oidc_redirect_url"]
+	expectedIssuer := state.Context["oidc_issuer"]
+	expectedClient := state.Context["oidc_client"]
+	required := state.Context["oidc_require_iss"] == "true" || node.CustomConfig["require_response_issuer"] == "true"
+	verifier := state.Context["oidc_verifier"]
+	delete(state.Context, "oidc_verifier")
+	delete(state.Context, "oidc_issuer")
+	delete(state.Context, "oidc_client")
+	delete(state.Context, "oidc_require_iss")
 	delete(state.Context, "oidc_state")
 	delete(state.Context, "oidc_nonce")
 	delete(state.Context, "oidc_redirect_url")
@@ -106,14 +129,18 @@ func finishOidcLogin(ctx context.Context, state *model.AuthenticationSession, no
 	if expectedState == "" || input["state"] != expectedState {
 		return nil, fmt.Errorf("invalid state")
 	}
-	if nonce == "" || redirect == "" || redirect != config.RedirectURL {
+	iss, present := input["iss"]
+	if expectedIssuer != issuer || expectedClient != config.ClientID || ((required || present) && iss != expectedIssuer) {
+		return nil, fmt.Errorf("invalid authorization response issuer")
+	}
+	if verifier == "" || nonce == "" || redirect == "" || redirect != config.RedirectURL {
 		return nil, fmt.Errorf("invalid OIDC login session")
 	}
 	if input["code"] == "" || input["error"] != "" {
 		return nil, fmt.Errorf("OIDC authorization failed")
 	}
 
-	token, err := config.Exchange(ctx, input["code"])
+	token, err := config.Exchange(ctx, input["code"], oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, fmt.Errorf("OIDC token exchange failed")
 	}
@@ -184,7 +211,16 @@ func getOauth2Config(ctx context.Context, node *model.GraphNode, state *model.Au
 		return nil, nil, "", fmt.Errorf("redirect url is required")
 	}
 
-	// Configure an OpenID Connect aware OAuth2 client.
+	scopes := []string{oidc.ScopeOpenID}
+	requested := strings.Fields(node.CustomConfig[CONFIG_SCOPE])
+	if len(requested) == 0 {
+		requested = []string{"profile", "email"}
+	}
+	for _, scope := range requested {
+		if scope != oidc.ScopeOpenID {
+			scopes = append(scopes, scope)
+		}
+	}
 	oauth2Config := oauth2.Config{
 		ClientID:     clientId,
 		ClientSecret: clientSecret,
@@ -194,7 +230,7 @@ func getOauth2Config(ctx context.Context, node *model.GraphNode, state *model.Au
 		Endpoint: provider.Endpoint(),
 
 		// "openid" is a required scope for OpenID Connect flows.
-		Scopes: []string{oidc.ScopeOpenID, "profile", "email"},
+		Scopes: scopes,
 	}
 
 	return &oauth2Config, provider, issuer, nil

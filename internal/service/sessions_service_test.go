@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Identityplane/GoAM/pkg/db"
 	"github.com/Identityplane/GoAM/pkg/model"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,7 @@ func (m *mockTimeProvider) Advance(d time.Duration) {
 
 // mockClientSessionDB is a mock implementation of db.ClientSessionDB
 type mockClientSessionDB struct {
+	db.ClientSessionDB
 	sessions map[string]*model.ClientSession
 }
 

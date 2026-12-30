@@ -30,18 +30,25 @@ GoAM implements OAuth 2.1 (RFC 6749) and OpenID Connect 1.0 for third-party appl
 ## Implemented Endpoints
 
 ### 1. Authorization Endpoint
-**GET** `/{tenant}/{realm}/oauth2/authorize`
+**GET** or **POST** `/{tenant}/{realm}/oauth2/authorize`
 
 Initiates the OAuth2 authorization flow with optional flow selection.
 
 #### Parameters
 - `client_id` (required): Application identifier
-- `redirect_uri` (required): Registered redirect URI
+- `redirect_uri` must exactly match a registered URI. The legacy prefix option is ignored.
 - `response_type` (required): Must be "code"
-- `scope` (optional): Space-separated scopes
+- `scope` is required. Include `openid` for an ID token.
 - `state` (optional): CSRF protection parameter
-- `code_challenge` (required): PKCE code challenge
-- `code_challenge_method` (required): PKCE method (S256)
+- Public clients must send `code_challenge` and `code_challenge_method=S256`.
+  Confidential clients can also use PKCE. GoAM enforces every accepted challenge.
+- `claims` can request individual `userinfo` and `id_token` claims as JSON.
+  For example, `{"userinfo":{"name":{"essential":true}}}` requests a name.
+  GoAM releases granted attributes or claims preauthorized by the client administrator.
+  For a client without a consent requirement, `settings.oauth2_settings.allowed_claims`
+  permits individual claims from the client's allowed scopes. It defaults to empty.
+  A missing essential user attribute can be omitted. An unsatisfied essential
+  `acr` constraint fails authorization.
 - `flow` (optional): Specific authentication flow to use
 - `prompt` (optional): OIDC prompt parameter (login, none)
 - `nonce` (optional): OIDC nonce parameter
@@ -53,7 +60,7 @@ The `flow` parameter allows selecting a specific authentication flow:
 - Example: `?flow=username-password-login`
 
 #### Response
-- **302 Found**: Redirects to authentication flow or client redirect URI
+- **303 See Other** redirects to the login flow or the registered callback.
 - **400 Bad Request**: Invalid parameters
 
 ### 2. Token Endpoint
@@ -68,14 +75,15 @@ Exchanges authorization codes for access tokens and handles token refresh.
 - `grant_type` (required): "authorization_code", "refresh_token", or "client_credentials"
 - `code` (required for authorization_code): Authorization code from authorize endpoint
 - `redirect_uri` (required for authorization_code): Must match authorize request
-- `code_verifier` (required for authorization_code): PKCE code verifier
+- `code_verifier` is required exactly when authorization used PKCE.
 - `refresh_token` (required for refresh_token): Valid refresh token
 - `scope` (optional): Requested scopes
 - `client_id` (required): Application identifier
-- `client_secret` (required): Application secret
+- `client_secret` is required for confidential clients.
 
 #### Client Authentication
-Supports two methods (Basic Auth takes priority):
+Use one authentication method per request.
+
 1. **Basic Authentication**: `Authorization: Basic {base64(client_id:client_secret)}`
 2. **Form Parameters**: `client_id` and `client_secret` in request body
 
@@ -89,6 +97,11 @@ Supports two methods (Basic Auth takes priority):
   "scope": "openid profile"
 }
 ```
+
+Authorization codes are single-use. Replaying a redeemed code revokes its
+access and refresh tokens, including rotated descendants. Run the database
+migrations before upgrading the API. Tokens issued before the grant hash
+migration do not have a link to their original authorization code.
 
 ### 3. Token Introspection Endpoint
 **POST** `/{tenant}/{realm}/oauth2/introspect`
@@ -126,28 +139,43 @@ Returns OpenID Connect configuration metadata.
   "token_endpoint": "https://example.com/acme/customers/oauth2/token",
   "userinfo_endpoint": "https://example.com/acme/customers/oauth2/userinfo",
   "jwks_uri": "https://example.com/acme/customers/oauth2/.well-known/jwks.json",
-  "scopes_supported": ["openid", "profile"],
+  "scopes_supported": ["openid", "profile", "email", "address", "phone"],
+  "claims_parameter_supported": true,
+  "request_uri_parameter_supported": false,
+  "authorization_response_iss_parameter_supported": true,
+  "code_challenge_methods_supported": ["S256"],
   "response_types_supported": ["code"],
   "response_modes_supported": ["query"],
   "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
   "subject_types_supported": ["public"],
-  "id_token_signing_alg_values_supported": ["ES256"],
-  "token_endpoint_auth_methods_supported": ["client_secret_basic"],
-  "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "name", "given_name", "family_name", "username"]
+  "id_token_signing_alg_values_supported": ["RS256", "ES256"],
+  "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+  "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "email", "email_verified", "website", "zoneinfo", "birthdate", "gender", "profile", "preferred_username", "given_name", "middle_name", "locale", "picture", "updated_at", "name", "nickname", "family_name", "address", "phone_number", "phone_number_verified"]
 }
 ```
 
 ### 5. JWKs Endpoint
 **GET** `/{tenant}/{realm}/oauth2/.well-known/jwks.json`
 
-Returns JSON Web Key Set for token verification.
+GoAM signs ID tokens with RS256 by default. Set `id_token_algorithm: ES256`
+on clients that require ES256. Select the verification key by `kid`. The JWKS
+includes public keys for both algorithms and retained keys from prior rotations.
 
 #### Response
 ```json
 {
   "keys": [
     {
+      "kty": "RSA",
+      "alg": "RS256",
+      "use": "sig",
+      "kid": "rsa-key-id",
+      "n": "base64url-modulus",
+      "e": "AQAB"
+    },
+    {
       "kty": "EC",
+      "alg": "ES256",
       "use": "sig",
       "crv": "P-256",
       "kid": "key-id",
@@ -173,7 +201,7 @@ Returns user information for authenticated access tokens.
   "name": "John Doe",
   "given_name": "John",
   "family_name": "Doe",
-  "username": "johndoe",
+  "preferred_username": "johndoe",
   "email": "john@example.com"
 }
 ```

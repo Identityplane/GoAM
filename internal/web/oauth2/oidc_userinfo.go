@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Identityplane/GoAM/internal/lib/oauth2"
 	"github.com/Identityplane/GoAM/internal/service"
@@ -26,7 +27,7 @@ func HandleUserinfoEndpoint(ctx *fasthttp.RequestCtx) {
 	// Validate the access token by reading the session
 	session, err := service.GetServices().SessionsService.GetClientSessionByAccessToken(ctx, tenant, realm, accessToken)
 	if err != nil {
-		returnBearerTokenError(ctx, oauth2.ErrorInvalidRequest, "The Access Token is invalid")
+		returnBearerTokenError(ctx, oauth2.ErrorInvalidToken, "The Access Token is invalid")
 		return
 	}
 
@@ -58,26 +59,16 @@ func HandleUserinfoEndpoint(ctx *fasthttp.RequestCtx) {
 
 func readAccessTokenFromRequest(ctx *fasthttp.RequestCtx) (string, bool) {
 
-	// Not needed by spec but we support access_token via post body as well
-	accessToken := string(ctx.PostArgs().Peek("access_token"))
-	if accessToken != "" {
-		return accessToken, true
+	header := ctx.Request.Header.Peek("Authorization")
+	if ctx.PostArgs().Has("access_token") {
+		token := string(ctx.PostArgs().Peek("access_token"))
+		return token, len(header) == 0 && token != "" && len(ctx.PostArgs().PeekMulti("access_token")) == 1
 	}
-
-	authorizationHeader := ctx.Request.Header.Peek("Authorization")
-	if len(authorizationHeader) == 0 {
+	fields := bytes.Fields(header)
+	if len(fields) != 2 || !bytes.EqualFold(fields[0], []byte("Bearer")) {
 		return "", false
 	}
-
-	// Client should use the bearer format however we are quite lax and just split per space and then take the last part
-	parts := bytes.Split(authorizationHeader, []byte(" "))
-	if len(parts) == 0 {
-		return "", false
-	}
-
-	token := parts[len(parts)-1]
-
-	return string(token), true
+	return string(fields[1]), true
 }
 
 func returnBearerTokenError(ctx *fasthttp.RequestCtx, errorCode string, errorDescription string) {
@@ -124,5 +115,20 @@ func getUserClaimsFromDatabase(ctx *fasthttp.RequestCtx, tenant, realm string, s
 		return nil, fmt.Errorf("could not get user claims")
 	}
 
+	// Re-read individually authorized attributes without exposing adjacent scope claims.
+	if application.Settings != nil && application.Settings.OAuth2Settings != nil && !application.ConsentRequired {
+		allowed := application.Settings.OAuth2Settings.AllowedClaims
+		if len(allowed) > 0 {
+			available, err := service.GetServices().UserClaimsService.GetUserClaims(*user, strings.Join(application.AllowedScopes, " "), nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range allowed {
+				if _, granted := session.Claims[name]; granted && available[name] != nil {
+					claims[name] = available[name]
+				}
+			}
+		}
+	}
 	return claims, nil
 }

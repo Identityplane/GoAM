@@ -30,6 +30,12 @@ func NewClientSessionDB(db *sql.DB) (db.ClientSessionDB, error) {
 }
 
 func (s *SQLiteClientSessionDB) CreateClientSession(ctx context.Context, tenant, realm string, session *model.ClientSession) error {
+	return insertClientSession(ctx, s.db, tenant, realm, session)
+}
+
+func insertClientSession(ctx context.Context, executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, tenant, realm string, session *model.ClientSession) error {
 
 	// Esnure realm and tenant are matching
 	if session.Tenant != tenant || session.Realm != realm {
@@ -50,11 +56,11 @@ func (s *SQLiteClientSessionDB) CreateClientSession(ctx context.Context, tenant,
 		INSERT INTO client_sessions (
 			tenant, realm, client_session_id, client_id, grant_type,
 			access_token_hash, refresh_token_hash, auth_code_hash,
-			user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims, grant_hash
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
-	_, err := s.db.ExecContext(ctx, query,
+	_, err := executor.ExecContext(ctx, query,
 		session.Tenant,
 		session.Realm,
 		session.ClientSessionID,
@@ -71,6 +77,7 @@ func (s *SQLiteClientSessionDB) CreateClientSession(ctx context.Context, tenant,
 		session.Created.Format(time.RFC3339),
 		session.Expire.Format(time.RFC3339),
 		claimsJSON,
+		session.GrantHash,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create client session: %w", err)
@@ -197,7 +204,7 @@ func (s *SQLiteClientSessionDB) GetClientSessionByRefreshToken(ctx context.Conte
 	query := `
 		SELECT tenant, realm, client_session_id, client_id, grant_type,
 		       access_token_hash, refresh_token_hash, auth_code_hash,
-		       user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims
+		       user_id, scope, login_session_state_json, code_challenge, code_challenge_method, created, expire, claims, grant_hash
 		FROM client_sessions
 		WHERE tenant = ? AND realm = ? AND refresh_token_hash = ?
 	`
@@ -222,7 +229,7 @@ func (s *SQLiteClientSessionDB) GetClientSessionByRefreshToken(ctx context.Conte
 		&session.CodeChallengeMethod,
 		&createdStr,
 		&expireStr,
-		&claimsJSON,
+		&claimsJSON, &session.GrantHash,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -514,4 +521,47 @@ func (s *SQLiteClientSessionDB) DeleteExpiredClientSessions(ctx context.Context,
 	}
 
 	return nil
+}
+
+func (s *SQLiteClientSessionDB) ExchangeGrant(ctx context.Context, source *model.ClientSession, tokens ...*model.ClientSession) (bool, error) {
+	grant := source.GrantHash
+	if source.AuthCodeHash != "" {
+		grant = source.AuthCodeHash
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// The first statement is a write, taking SQLite’s writer lock.
+
+	query, hash := "DELETE FROM client_sessions WHERE tenant = ? AND realm = ? AND client_id = ? AND refresh_token_hash = ?", source.RefreshTokenHash
+	if source.AuthCodeHash != "" {
+		query, hash = "DELETE FROM client_sessions WHERE tenant = ? AND realm = ? AND client_id = ? AND auth_code_hash = ?", source.AuthCodeHash
+	}
+	if hash == "" {
+		return false, fmt.Errorf("missing grant credential")
+	}
+	result, err := tx.ExecContext(ctx, query, source.Tenant, source.Realm, source.ClientID, hash)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 && source.AuthCodeHash != "" {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM client_sessions WHERE tenant = ? AND realm = ? AND client_id = ? AND grant_hash = ? AND grant_hash <> ''", source.Tenant, source.Realm, source.ClientID, grant); err != nil {
+			return false, err
+		}
+	}
+	if n == 1 {
+		for _, token := range tokens {
+			token.GrantHash = grant
+			if err = insertClientSession(ctx, tx, source.Tenant, source.Realm, token); err != nil {
+				return false, err
+			}
+		}
+	}
+	return n == 1, tx.Commit()
 }

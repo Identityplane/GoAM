@@ -126,30 +126,12 @@ func (s *cachedSessionsService) DeleteAuthenticationSession(ctx context.Context,
 
 // CreateAuthCodeSession creates a new client session with an auth code
 func (s *cachedSessionsService) CreateAuthCodeSession(ctx context.Context, tenant, realm, clientID, userID string, scope []string, grantType string, codeChallenge string, codeChallengeMethod string, loginSession *model.AuthenticationSession, claims map[string]interface{}) (string, *model.ClientSession, error) {
-	code, session, err := s.sessionsService.CreateAuthCodeSession(ctx, tenant, realm, clientID, userID, scope, grantType, codeChallenge, codeChallengeMethod, loginSession, claims)
-	if err == nil {
-		// Cache the session
-		cacheKey := fmt.Sprintf("auth_code_session:%s:%s:%s", tenant, realm, session.ClientSessionID)
-		if err := s.cache.Cache(cacheKey, session, sessionCacheTTL, 1); err != nil {
-			log := logger.GetGoamLogger()
-			log.Error().Err(err).Msg("failed to cache auth code session")
-		}
-	}
-	return code, session, err
+	return s.sessionsService.CreateAuthCodeSession(ctx, tenant, realm, clientID, userID, scope, grantType, codeChallenge, codeChallengeMethod, loginSession, claims)
 }
 
 // CreateAccessTokenSession creates a new access token session
 func (s *cachedSessionsService) CreateAccessTokenSession(ctx context.Context, tenant, realm, clientID, userID string, scope []string, grantType string, lifetime int, claims map[string]interface{}) (string, *model.ClientSession, error) {
-	token, session, err := s.sessionsService.CreateAccessTokenSession(ctx, tenant, realm, clientID, userID, scope, grantType, lifetime, claims)
-	if err == nil {
-		// Cache the session
-		cacheKey := fmt.Sprintf("access_token_session:%s:%s:%s", tenant, realm, session.ClientSessionID)
-		if err := s.cache.Cache(cacheKey, session, sessionCacheTTL, 1); err != nil {
-			log := logger.GetGoamLogger()
-			log.Error().Err(err).Msg("failed to cache access token session")
-		}
-	}
-	return token, session, err
+	return s.sessionsService.CreateAccessTokenSession(ctx, tenant, realm, clientID, userID, scope, grantType, lifetime, claims)
 }
 
 // CreateRefreshTokenSession creates a new refresh token session
@@ -159,24 +141,14 @@ func (s *cachedSessionsService) CreateRefreshTokenSession(ctx context.Context, t
 
 // GetClientSessionByAccessToken retrieves a client session by its access token
 func (s *cachedSessionsService) GetClientSessionByAccessToken(ctx context.Context, tenant, realm, accessToken string) (*model.ClientSession, error) {
-	// Try to get from cache first
-	cacheKey := fmt.Sprintf("access_token:%s:%s:%s", tenant, realm, accessToken)
-	if cached, found := s.cache.Get(cacheKey); found && cached != nil {
-		if session, ok := cached.(*model.ClientSession); ok {
-			return session, nil
-		}
-	}
-
-	// If not in cache, get from service
-	session, err := s.sessionsService.GetClientSessionByAccessToken(ctx, tenant, realm, accessToken)
-	if err == nil && session != nil {
-		// Cache the session
-		if err := s.cache.Cache(cacheKey, session, sessionCacheTTL, 1); err != nil {
-			log := logger.GetGoamLogger()
-			log.Error().Err(err).Msg("failed to cache access token session")
-		}
-	}
-	return session, err
+	// Grant revocation must be visible immediately across replicas.
+	return s.sessionsService.GetClientSessionByAccessToken(ctx, tenant, realm, accessToken)
+}
+func (s *cachedSessionsService) LoadGrant(ctx context.Context, tenant, realm, clientID, credential string, refresh bool) (*model.ClientSession, error) {
+	return s.sessionsService.LoadGrant(ctx, tenant, realm, clientID, credential, refresh)
+}
+func (s *cachedSessionsService) ExchangeGrant(ctx context.Context, source *model.ClientSession, tokens ...*model.ClientSession) (bool, error) {
+	return s.sessionsService.ExchangeGrant(ctx, source, tokens...)
 }
 
 // LoadAndDeleteAuthCodeSession retrieves a client session by auth code and deletes it
@@ -282,172 +254,4 @@ func (c *cachedAuthSessionDB) DeleteAuthSession(ctx context.Context, tenant, rea
 func (c *cachedAuthSessionDB) DeleteExpiredAuthSessions(ctx context.Context, tenant, realm string) error {
 	// Direct call to database - no caching for cleanup operations
 	return c.authSessionDB.DeleteExpiredAuthSessions(ctx, tenant, realm)
-}
-
-// cachedClientSessionDB implements ClientSessionDB with caching for auth code and access token sessions
-type cachedClientSessionDB struct {
-	clientSessionDB db.ClientSessionDB
-	cache           services_interface.CacheService
-}
-
-// getClientSessionCacheKey returns a cache key for a client session
-func (c *cachedClientSessionDB) getClientSessionCacheKey(tenant, realm, tokenHash string, tokenType string) string {
-	return fmt.Sprintf("/%s/%s/client-session/%s/%s", tenant, realm, tokenType, tokenHash)
-}
-
-func (c *cachedClientSessionDB) CreateClientSession(ctx context.Context, tenant, realm string, session *model.ClientSession) error {
-	// Create in database
-	err := c.clientSessionDB.CreateClientSession(ctx, tenant, realm, session)
-	if err != nil {
-		return err
-	}
-
-	// Cache if it's an auth code or access token session
-	if session.AuthCodeHash != "" {
-		cacheKey := c.getClientSessionCacheKey(tenant, realm, session.AuthCodeHash, "auth-code")
-		err = c.cache.Cache(cacheKey, session, sessionCacheTTL, 1)
-		if err != nil {
-			log := logger.GetGoamLogger()
-			log.Info().Err(err).Msg("failed to cache auth code session")
-		}
-	}
-	if session.AccessTokenHash != "" {
-		cacheKey := c.getClientSessionCacheKey(tenant, realm, session.AccessTokenHash, "access-token")
-		err = c.cache.Cache(cacheKey, session, sessionCacheTTL, 1)
-		if err != nil {
-			log := logger.GetGoamLogger()
-			log.Info().Err(err).Msg("failed to cache access token session")
-		}
-	}
-
-	return nil
-}
-
-func (c *cachedClientSessionDB) GetClientSessionByID(ctx context.Context, tenant, realm, sessionID string) (*model.ClientSession, error) {
-	// Direct call to database - no caching for ID lookup
-	return c.clientSessionDB.GetClientSessionByID(ctx, tenant, realm, sessionID)
-}
-
-func (c *cachedClientSessionDB) GetClientSessionByAccessToken(ctx context.Context, tenant, realm, accessTokenHash string) (*model.ClientSession, error) {
-	// Try to get from cache first
-	cacheKey := c.getClientSessionCacheKey(tenant, realm, accessTokenHash, "access-token")
-	if cached, exists := c.cache.Get(cacheKey); exists {
-		if session, ok := cached.(*model.ClientSession); ok {
-			return session, nil
-		}
-	}
-
-	// If not in cache, get from database
-	session, err := c.clientSessionDB.GetClientSessionByAccessToken(ctx, tenant, realm, accessTokenHash)
-	if err != nil {
-		return nil, err
-	}
-	if session == nil {
-		return nil, nil
-	}
-
-	// Cache the result
-	err = c.cache.Cache(cacheKey, session, sessionCacheTTL, 1)
-	if err != nil {
-		log := logger.GetGoamLogger()
-		log.Info().Err(err).Msg("failed to cache access token session")
-	}
-
-	return session, nil
-}
-
-func (c *cachedClientSessionDB) GetClientSessionByAuthCode(ctx context.Context, tenant, realm, authCodeHash string) (*model.ClientSession, error) {
-	// Try to get from cache first
-	cacheKey := c.getClientSessionCacheKey(tenant, realm, authCodeHash, "auth-code")
-	if cached, exists := c.cache.Get(cacheKey); exists {
-		if session, ok := cached.(*model.ClientSession); ok {
-			return session, nil
-		}
-	}
-
-	// If not in cache, get from database
-	session, err := c.clientSessionDB.GetClientSessionByAuthCode(ctx, tenant, realm, authCodeHash)
-	if err != nil {
-		return nil, err
-	}
-	if session == nil {
-		return nil, nil
-	}
-
-	// Cache the result
-	err = c.cache.Cache(cacheKey, session, sessionCacheTTL, 1)
-	if err != nil {
-		log := logger.GetGoamLogger()
-		log.Info().Err(err).Msg("failed to cache auth code session")
-	}
-
-	return session, nil
-}
-
-func (c *cachedClientSessionDB) GetClientSessionByRefreshToken(ctx context.Context, tenant, realm, refreshTokenHash string) (*model.ClientSession, error) {
-	// Direct call to database - no caching for refresh tokens
-	return c.clientSessionDB.GetClientSessionByRefreshToken(ctx, tenant, realm, refreshTokenHash)
-}
-
-func (c *cachedClientSessionDB) ListClientSessions(ctx context.Context, tenant, realm, clientID string) ([]model.ClientSession, error) {
-	// Direct call to database - no caching for list operations
-	return c.clientSessionDB.ListClientSessions(ctx, tenant, realm, clientID)
-}
-
-func (c *cachedClientSessionDB) ListUserClientSessions(ctx context.Context, tenant, realm, userID string) ([]model.ClientSession, error) {
-	// Direct call to database - no caching for list operations
-	return c.clientSessionDB.ListUserClientSessions(ctx, tenant, realm, userID)
-}
-
-func (c *cachedClientSessionDB) UpdateClientSession(ctx context.Context, tenant, realm string, session *model.ClientSession) error {
-	// Update in database
-	err := c.clientSessionDB.UpdateClientSession(ctx, tenant, realm, session)
-	if err != nil {
-		return err
-	}
-
-	// Invalidate relevant caches
-	if session.AuthCodeHash != "" {
-		cacheKey := c.getClientSessionCacheKey(tenant, realm, session.AuthCodeHash, "auth-code")
-		c.cache.Invalidate(cacheKey)
-	}
-	if session.AccessTokenHash != "" {
-		cacheKey := c.getClientSessionCacheKey(tenant, realm, session.AccessTokenHash, "access-token")
-		c.cache.Invalidate(cacheKey)
-	}
-
-	return nil
-}
-
-func (c *cachedClientSessionDB) DeleteClientSession(ctx context.Context, tenant, realm, sessionID string) error {
-	// Get session first to know what to invalidate
-	session, err := c.clientSessionDB.GetClientSessionByID(ctx, tenant, realm, sessionID)
-	if err != nil {
-		return err
-	}
-
-	// Delete from database
-	err = c.clientSessionDB.DeleteClientSession(ctx, tenant, realm, sessionID)
-	if err != nil {
-		return err
-	}
-
-	// Invalidate relevant caches
-	if session != nil {
-		if session.AuthCodeHash != "" {
-			cacheKey := c.getClientSessionCacheKey(tenant, realm, session.AuthCodeHash, "auth-code")
-			c.cache.Invalidate(cacheKey)
-		}
-		if session.AccessTokenHash != "" {
-			cacheKey := c.getClientSessionCacheKey(tenant, realm, session.AccessTokenHash, "access-token")
-			c.cache.Invalidate(cacheKey)
-		}
-	}
-
-	return nil
-}
-
-func (c *cachedClientSessionDB) DeleteExpiredClientSessions(ctx context.Context, tenant, realm string) error {
-	// Direct call to database - no caching for cleanup operations
-	return c.clientSessionDB.DeleteExpiredClientSessions(ctx, tenant, realm)
 }

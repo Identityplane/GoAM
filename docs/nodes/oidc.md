@@ -12,6 +12,7 @@ signed ID tokens, nonce and UserInfo.
 | `issuer` | Required. Use the provider's exact issuer URL, including any trailing slash. |
 | `client_id` and `client_secret` | Credentials registered for this GoAM relying party. |
 | `redirect_uri` | Defaults to the flow's Auth UI callback. Register this exact URL at the provider. |
+| `scope` | Space-separated scopes. Defaults to `openid profile email`. GoAM always includes `openid`. |
 | `clock_skew_seconds` | Tolerance for future issuance and validity start times. Defaults to 60, accepts 0 through 300. Expiration remains strict. |
 | `trusted_audiences` | Space-separated additional audiences permitted alongside the client ID. Defaults to none. For multiple audiences, the authorized party must be the client ID. |
 
@@ -21,8 +22,14 @@ and the [isolated conformance flow](../../conformance/rp/tenants/oidcconformance
 
 ## Login decisions
 
-GoAM creates separate random state and nonce values for each login. It
-checks the callback state before code exchange and verifies the ID token
+GoAM generates state, a nonce and an S256 PKCE verifier for each login.
+It binds the transaction to the client, callback and issuer. Before exchanging
+the code, GoAM checks state and any returned `iss`. It requires `iss` when
+the provider advertises RFC 9207 or the flow has multiple issuers. Providers
+without this feature need separate single-issuer flows with distinct registered
+callbacks. Restart logins that began before the update.
+
+GoAM verifies the ID token
 signature against the provider's public keys. It checks issuer, subject,
 audience, authorized party, timestamps, nonce and the access token hash
 when supplied. Invalid tokens stop the flow before UserInfo.
@@ -34,5 +41,4 @@ through a `createUser` node.
 
 Route `oidc_failure` to a failure result or an explicit retry. Check existing
 stored flows when upgrading, particularly older copies of the ACME demo
-that mapped failure to a success result. Start in-flight logins again after
-upgrading if they were initiated without a nonce.
+that mapped failure to a success result.

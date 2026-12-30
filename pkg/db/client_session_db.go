@@ -8,6 +8,9 @@ import (
 
 // ClientSessionDB defines the database operations for client sessions
 type ClientSessionDB interface {
+	// ExchangeGrant atomically replaces a code or refresh token and revokes descendants on code replay.
+	ExchangeGrant(ctx context.Context, source *model.ClientSession, tokens ...*model.ClientSession) (bool, error)
+
 	// CreateClientSession creates a new client session
 	CreateClientSession(ctx context.Context, tenant, realm string, session *model.ClientSession) error
 
